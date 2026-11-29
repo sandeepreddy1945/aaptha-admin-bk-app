@@ -526,11 +526,8 @@ func scanClientObservation(row rowScanner) (models.ClientObservation, error) {
 }
 
 func syncVisitWorkflowItem(ctx context.Context, tx *sql.Tx, visit models.Visit, actorID int64) error {
-	workflowStatus := map[string]string{
-		"scheduled": "scheduled", "confirmed": "scheduled", "in_progress": "in_progress",
-		"completed": "completed", "missed": "closed", "cancelled": "cancelled",
-	}[visit.Status]
-	if workflowStatus == "" {
+	workflowStatus, ok := mapSourceWorkflowStatus("care_visit", visit.Status)
+	if !ok {
 		return fmt.Errorf("unsupported visit status %q", visit.Status)
 	}
 	var workflowID int64
@@ -581,8 +578,8 @@ func syncVisitWorkflowItem(ctx context.Context, tx *sql.Tx, visit models.Visit, 
 }
 
 func syncIncidentWorkflowItem(ctx context.Context, tx *sql.Tx, incident models.ClientIncident, actorID int64) error {
-	workflowStatus := map[string]string{"open": "open", "reviewing": "in_progress", "resolved": "completed"}[incident.Status]
-	if workflowStatus == "" {
+	workflowStatus, ok := mapSourceWorkflowStatus("client_incident", incident.Status)
+	if !ok {
 		return fmt.Errorf("unsupported incident status %q", incident.Status)
 	}
 	priority := map[string]string{"low": "normal", "medium": "normal", "high": "high", "critical": "urgent"}[incident.Severity]

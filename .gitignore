@@ -33,3 +33,24 @@ go.work.sum
 # Operating system files
 .DS_Store
 Thumbs.db
+
+#firebase export
+# Firebase cache, emulator data, and logs inside docker/firebase
+docker/firebase/.firebase/
+docker/firebase/emulator-data/
+docker/firebase/data/
+docker/firebase/*.log
+docker/firebase/.cache/
+docker/firebase/firebase-data/
+docker/firebase/firebase-data/export/auth_export/accounts.json
+
+# Firebase credentials and environment overrides inside docker/firebase
+docker/firebase/.firebaserc
+docker/firebase/*-firebase-adminsdk-*.json
+docker/firebase/service-account*.json
+docker/firebase/.env*
+!docker/firebase/.env.example
+
+# Exported Docker image archives
+docker/firebase/*.tar
+docker/firebase/*.tar.gz

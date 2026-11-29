@@ -424,11 +424,8 @@ func addInquiryEvent(ctx context.Context, tx *sql.Tx, id int64, actor *int64, ki
 }
 
 func syncInquiryWorkflowStatus(ctx context.Context, tx *sql.Tx, inquiryID, actor int64, inquiryStatus string) error {
-	workflowStatus := map[string]string{
-		"new": "open", "in_progress": "in_progress", "awaiting_customer": "waiting",
-		"visit_scheduled": "scheduled", "closed": "closed",
-	}[inquiryStatus]
-	if workflowStatus == "" {
+	workflowStatus, ok := mapSourceWorkflowStatus("contact_inquiry", inquiryStatus)
+	if !ok {
 		return fmt.Errorf("unsupported contact inquiry status %q", inquiryStatus)
 	}
 	var workflowID int64

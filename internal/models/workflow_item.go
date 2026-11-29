@@ -4,6 +4,7 @@ import "time"
 
 type WorkflowItem struct {
 	ID               int64               `json:"id"`
+	TaskKey          string              `json:"taskKey"`
 	ParentItemID     *int64              `json:"parentItemId,omitempty"`
 	Kind             string              `json:"kind"`
 	Title            string              `json:"title"`

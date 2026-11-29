@@ -431,11 +431,8 @@ func appendOnboardingEvent(ctx context.Context, tx *sql.Tx, onboardingID int64, 
 }
 
 func syncOnboardingWorkflowItem(ctx context.Context, tx *sql.Tx, onboardingID int64, actorID *int64, sourceStatus string) error {
-	workflowStatus := map[string]string{
-		"submitted": "open", "under_review": "in_progress", "needs_resubmission": "waiting",
-		"approved": "completed", "rejected": "completed",
-	}[sourceStatus]
-	if workflowStatus == "" {
+	workflowStatus, ok := mapSourceWorkflowStatus("employee_onboarding", sourceStatus)
+	if !ok {
 		return fmt.Errorf("unsupported onboarding status %q", sourceStatus)
 	}
 

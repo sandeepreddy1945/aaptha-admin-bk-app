@@ -9,19 +9,23 @@ import (
 	"github.com/aaptha-admin-bk-app/internal/models"
 )
 
-const workflowItemColumns = `workflow_item_id,parent_item_id,item_kind,title,description,status,priority,assigned_to_user_id,COALESCE(created_by_user_id,0),source_type,source_id,due_at,scheduled_at,created_at,updated_at,completed_at`
+const workflowItemColumns = `workflow_item_id,tracking_number,parent_item_id,item_kind,title,description,status,priority,assigned_to_user_id,COALESCE(created_by_user_id,0),source_type,source_id,due_at,scheduled_at,created_at,updated_at,completed_at`
+
+func formatWorkflowTaskKey(number int64) string { return fmt.Sprintf("TASK-%03d", number) }
 
 func scanWorkflowItem(row rowScanner) (models.WorkflowItem, error) {
 	var x models.WorkflowItem
+	var trackingNumber int64
 	var parent, assigned, source sql.NullInt64
 	var due, scheduled, completed sql.NullTime
-	err := row.Scan(&x.ID, &parent, &x.Kind, &x.Title, &x.Description, &x.Status, &x.Priority, &assigned, &x.CreatedByUserID, &x.SourceType, &source, &due, &scheduled, &x.CreatedAt, &x.UpdatedAt, &completed)
+	err := row.Scan(&x.ID, &trackingNumber, &parent, &x.Kind, &x.Title, &x.Description, &x.Status, &x.Priority, &assigned, &x.CreatedByUserID, &x.SourceType, &source, &due, &scheduled, &x.CreatedAt, &x.UpdatedAt, &completed)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return x, ErrNotFound
 		}
 		return x, fmt.Errorf("scan workflow item: %w", err)
 	}
+	x.TaskKey = formatWorkflowTaskKey(trackingNumber)
 	if parent.Valid {
 		x.ParentItemID = &parent.Int64
 	}
