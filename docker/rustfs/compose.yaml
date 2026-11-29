@@ -1,0 +1,21 @@
+version: "3.8"
+
+services:
+  rustfs:
+    image: rustfs/rustfs:latest          # Official RustFS container image
+    container_name: rustfs
+    ports:
+      - "9500:9000"   # S3 API endpoint
+      - "9501:9001"   # Web console (browser UI)
+    environment:
+      RUSTFS_ACCESS_KEY: "minioadmin"    # Root access key (username)
+      RUSTFS_SECRET_KEY: "minioadmin"    # Root secret key (password)
+      RUSTFS_VOLUMES: "/data"            # Storage volume path
+      RUSTFS_ADDRESS: ":9000"            # S3 API listen address
+      RUSTFS_CONSOLE_ADDRESS: ":9001"    # Web console listen address
+    volumes:
+      - rustfs-data:/data
+    restart: unless-stopped
+
+volumes:
+  rustfs-data:

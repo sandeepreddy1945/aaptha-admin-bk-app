@@ -1,0 +1,15 @@
+services:
+  firebase-emulator:
+    container_name: firebase-emulator
+    image: evolutecx/firebase-emulator:latest
+    restart: always
+    ports:
+      - "${FIREBASE_EMULATOR_UI_PORT:-4000}:4000" # Emulator UI
+      - "${FIREBASE_AUTH_EMULATOR_PORT:-9099}:9099" # Firebase Auth
+      - "${FIRESTORE_EMULATOR_PORT:-8080}:8080" # Firestore
+      - "${FIREBASE_STORAGE_EMULATOR_PORT:-9199}:9199" # Firebase Cloud Storage
+      - "${FIREBASE_DATABASE_EMULATOR_PORT:-9000}:9000" # Firebase Realtime Database
+    environment:
+      - FB_PROJECT_ID=${AAPTHA_PROJECT_ID:-aaptha-mob-app}
+    volumes:
+      - ./firebase-data:/firebase/data:rw # <- this stores data on shutdown to ./firebase-data/data/export on your host

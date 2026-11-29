@@ -1,0 +1,672 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Aaptha Admin Backend API",
+    "version": "1.0.0",
+    "description": "Gin HTTP API for Aaptha Admin. All /api/v1 routes require a Firebase Authentication ID token in the Authorization: Bearer header unless AAPTHA_AUTH_ENABLED=false is explicitly set for local development. Role authorization: admin and hr may read user profiles and locations; only admin may create, update, delete, or bulk-import user profiles and locations. PostgreSQL is the primary store for full user profiles. Firestore users/{emailId} stores only Firebase identity, display metadata, assigned roles, account status, and access metadata; Firebase Authentication remains the identity provider. Existing full Firestore profiles are imported idempotently before documents are reduced at Gin and MCP startup; PostgreSQL rows are never overwritten by startup imports. Apply `sql/postgres/00004_user_roles_in_firestore.sql` before deploying this version to remove legacy PostgreSQL role columns. Role updates are written only to Firestore. Location records are stored primarily in PostgreSQL and mirrored to TimescaleDB for aggregation. Standard PostgreSQL materialized views use date_trunc; TimescaleDB continuous aggregates use Timescale-specific functions. Writes are not cross-database transactions; migration and recovery guidance are in docs/postgres-timescale.md. The OpenAPI description fields document each operation; JSON itself does not support comments."
+  },
+  "servers": [
+    {
+      "url": "http://localhost:7070",
+      "description": "Local development server (AAPTHA_ADDRESS default)"
+    }
+  ],
+  "tags": [
+    { "name": "Health", "description": "Public process health check." },
+    { "name": "Remote Config", "description": "Authenticated, allowlisted Firebase Remote Config server-template values." },
+    { "name": "Users", "description": "PostgreSQL-primary full user-profile CRUD with minimal Firestore identity/access documents; role assignments remain in Firestore." },
+    { "name": "Locations", "description": "PostgreSQL-primary location telemetry CRUD mirrored to a TimescaleDB hypertable for time-series aggregates. The `log` coordinate is the frontend's longitude field." }
+  ],
+  "paths": {
+    "/healthz": {
+      "get": {
+        "tags": ["Health"],
+        "summary": "Check API process health",
+        "description": "Public liveness endpoint. It returns process status only and does not verify Firebase, Firestore, PostgreSQL, or TimescaleDB connectivity.",
+        "operationId": "getHealth",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The HTTP process is responding.",
+            "content": {
+              "application/json": {
+                "examples": { "healthy": { "value": { "status": "ok" } } },
+                "schema": { "type": "object", "required": ["status"], "properties": { "status": { "type": "string", "const": "ok" } } }
+              }
+            }
+          }
+        },
+        "x-codeSamples": [
+          { "lang": "cURL", "label": "Health check", "source": "curl --include http://localhost:7070/healthz" }
+        ]
+      }
+    },
+    "/api/v1/remote-config": {
+      "get": {
+        "tags": ["Remote Config"],
+        "summary": "Fetch allowlisted Remote Config values",
+        "description": "Fetches/evaluates the Firebase Remote Config server-side template for the authenticated UID. Values are cached in-process for AAPTHA_REMOTE_CONFIG_CACHE_TTL (15m by default) and limited to AAPTHA_REMOTE_CONFIG_KEYS. If no template can be fetched, defaults are returned with source=default; an expired cached template is returned with source=stale. This is the Remote Config server template, separate from the browser Firebase client template.",
+        "operationId": "getRemoteConfig",
+        "security": [{ "FirebaseIDToken": [] }],
+        "responses": {
+          "200": {
+            "description": "Current, stale cached, or fallback Remote Config values.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RemoteConfigSnapshot" },
+                "examples": {
+                  "serverTemplate": { "value": { "parameters": { "organization_name": "Aaptha", "profile_cache_ttl_hours": "6" }, "source": "server-template", "fetchedAt": "2026-11-23T10:00:00Z" } },
+                  "fallback": { "value": { "parameters": { "organization_name": "Aaptha", "profile_cache_ttl_hours": "6" }, "source": "default" } }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" }
+        },
+        "x-codeSamples": [
+          { "lang": "cURL", "label": "Fetch Remote Config", "source": "curl --include \\\n  --header \"Authorization: Bearer ${FIREBASE_ID_TOKEN}\" \\\n  http://localhost:7070/api/v1/remote-config" }
+        ]
+      }
+    },
+    "/api/v1/users": {
+      "get": {
+        "tags": ["Users"],
+        "summary": "List user profiles",
+        "description": "Returns full profiles from primary PostgreSQL, with access roles hydrated from minimal Firestore user documents. Requires an approved Firebase user with the admin or hr role. Profile fields can contain personal data; do not log or expose this response publicly.",
+        "operationId": "listUsers",
+        "security": [{ "FirebaseIDToken": [] }],
+        "responses": {
+          "200": {
+            "description": "Profiles returned in the users array.",
+            "content": { "application/json": { "schema": { "type": "object", "required": ["users"], "properties": { "users": { "type": "array", "items": { "$ref": "#/components/schemas/UserProfile" } } } }, "examples": { "profiles": { "value": { "users": [{ "emailId": "ravi.kumar@example.test", "uid": "firebase-uid-1001", "email": "ravi.kumar@example.test", "firstName": "Ravi", "middleName": "", "lastName": "Kumar", "alternateEmail": "", "primaryPhone": "+91 98765 43210", "secondaryPhone": "", "address": "Bengaluru, Karnataka", "employeeId": "AAP-1001", "role": "employee", "roles": ["employee"], "accountStatus": "approved", "createdAt": "2026-11-23T09:00:00Z" }] } } } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "500": { "$ref": "#/components/responses/ServerError" }
+        },
+        "x-codeSamples": [
+          { "lang": "cURL", "label": "List users", "source": "curl --include \\\n  --header \"Authorization: Bearer ${FIREBASE_ID_TOKEN}\" \\\n  http://localhost:7070/api/v1/users" }
+        ]
+      },
+      "post": {
+        "tags": ["Users"],
+        "summary": "Create a user profile",
+        "description": "Creates the full profile in primary PostgreSQL and writes only identity/access metadata to users/{lowercase-emailId} in Firestore. Requires admin role. emailId and either firstName or displayName are required; lastName may be empty for a single-name user. accountStatus defaults to approved and role defaults to employee. This does not create a Firebase Authentication account. A retry with the same emailId and Firebase UID succeeds without overwriting the existing PostgreSQL profile. If Firestore access synchronization fails after PostgreSQL succeeds, returns 502 and can be safely retried.",
+        "operationId": "createUser",
+        "security": [{ "FirebaseIDToken": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/UserProfileInput" },
+              "examples": { "newUser": { "value": { "emailId": "ravi.kumar@example.test", "firstName": "Ravi", "middleName": "", "lastName": "Kumar", "alternateEmail": "", "primaryPhone": "+91 98765 43210", "secondaryPhone": "", "address": "Bengaluru, Karnataka", "employeeId": "AAP-1001", "role": "employee", "accountStatus": "approved" } } }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "Profile created.", "content": { "application/json": { "schema": { "type": "object", "properties": { "user": { "$ref": "#/components/schemas/UserProfile" } } }, "examples": { "created": { "value": { "user": { "emailId": "ravi.kumar@example.test", "email": "ravi.kumar@example.test", "firstName": "Ravi", "middleName": "", "lastName": "Kumar", "role": "employee", "accountStatus": "approved" } } } } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "502": { "description": "The primary database write may have succeeded while the mirrored store write failed; verify the affected record before retrying.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "examples": { "partial": { "value": { "error": "Partial mutation: primary and mirrored store states may differ; verify the affected record before retrying." } } } } } },
+          "500": { "$ref": "#/components/responses/ServerError" }
+        },
+        "x-codeSamples": [
+          { "lang": "cURL", "label": "Create user", "source": "curl --include --request POST \\\n  --header \"Authorization: Bearer ${FIREBASE_ID_TOKEN}\" \\\n  --header \"Content-Type: application/json\" \\\n  --data '{\"emailId\":\"ravi.kumar@example.test\",\"firstName\":\"Ravi\",\"middleName\":\"\",\"lastName\":\"Kumar\",\"primaryPhone\":\"+91 98765 43210\",\"address\":\"Bengaluru, Karnataka\",\"employeeId\":\"AAP-1001\",\"role\":\"employee\",\"accountStatus\":\"approved\"}' \\\n  http://localhost:7070/api/v1/users" }
+        ]
+      }
+    },
+    "/api/v1/users/{emailId}": {
+      "parameters": [
+        { "name": "emailId", "in": "path", "required": true, "description": "User profile document key; use the user's email address (URL-encode it if necessary).", "schema": { "type": "string", "format": "email" }, "example": "ravi.kumar@example.test" }
+      ],
+      "get": {
+        "tags": ["Users"],
+        "summary": "Get a profile by email",
+        "description": "Returns one full profile from PostgreSQL by normalized email key and hydrates assigned roles from Firestore. Requires admin or hr role.",
+        "operationId": "getUser",
+        "security": [{ "FirebaseIDToken": [] }],
+        "responses": {
+          "200": { "description": "Profile returned.", "content": { "application/json": { "schema": { "type": "object", "properties": { "user": { "$ref": "#/components/schemas/UserProfile" } } }, "examples": { "profile": { "value": { "user": { "emailId": "ravi.kumar@example.test", "firstName": "Ravi", "lastName": "Kumar", "role": "employee", "accountStatus": "approved" } } } } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/ServerError" }
+        },
+        "x-codeSamples": [
+          { "lang": "cURL", "label": "Get one user", "source": "curl --include \\\n  --header \"Authorization: Bearer ${FIREBASE_ID_TOKEN}\" \\\n  'http://localhost:7070/api/v1/users/ravi.kumar%40example.test'" }
+        ]
+      },
+      "put": {
+        "tags": ["Users"],
+        "summary": "Replace editable profile fields",
+        "description": "Requires admin or hr role. Supply a complete editable profile payload; firstName or displayName must be present and lastName may be empty. The URL emailId is authoritative. UID and createdAt are preserved. An empty accountStatus retains the current status. The full profile is updated in PostgreSQL and minimal identity/access metadata is synchronized to Firestore; role changes must use the dedicated roles endpoint. A Firestore sync failure after PostgreSQL succeeds returns 502.",
+        "operationId": "replaceUser",
+        "security": [{ "FirebaseIDToken": [] }],
+        "requestBody": { "$ref": "#/components/requestBodies/UserProfile" },
+        "responses": {
+          "200": { "description": "Profile updated.", "content": { "application/json": { "schema": { "type": "object", "properties": { "user": { "$ref": "#/components/schemas/UserProfile" } } }, "examples": { "updated": { "value": { "user": { "emailId": "ravi.kumar@example.test", "firstName": "Ravi", "lastName": "Kumar", "role": "employee", "accountStatus": "approved" } } } } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/ServerError" }
+        },
+        "x-codeSamples": [
+          { "lang": "cURL", "label": "Replace user", "source": "curl --include --request PUT \\\n  --header \"Authorization: Bearer ${FIREBASE_ID_TOKEN}\" \\\n  --header \"Content-Type: application/json\" \\\n  --data '{\"firstName\":\"Ravi\",\"middleName\":\"\",\"lastName\":\"Kumar\",\"alternateEmail\":\"\",\"primaryPhone\":\"+91 98765 43210\",\"secondaryPhone\":\"\",\"address\":\"Bengaluru, Karnataka\",\"employeeId\":\"AAP-1001\",\"role\":\"employee\",\"accountStatus\":\"approved\"}' \\\n  'http://localhost:7070/api/v1/users/ravi.kumar%40example.test'" }
+        ]
+      },
+      "patch": {
+        "tags": ["Users"],
+        "summary": "Update editable profile fields",
+        "description": "Alias of PUT; it uses the same complete payload and validation semantics, not a partial JSON Patch document. Requires admin or hr role. Profiles are updated in PostgreSQL, with minimal access metadata synchronized to Firestore; use the dedicated roles endpoint for access-role changes. A Firestore sync failure after PostgreSQL succeeds returns 502.",
+        "operationId": "patchUser",
+        "security": [{ "FirebaseIDToken": [] }],
+        "requestBody": { "$ref": "#/components/requestBodies/UserProfile" },
+        "responses": {
+          "200": { "description": "Profile updated.", "content": { "application/json": { "schema": { "type": "object", "properties": { "user": { "$ref": "#/components/schemas/UserProfile" } } } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/ServerError" }
+        },
+        "x-codeSamples": [
+          { "lang": "cURL", "label": "Patch user (full payload required)", "source": "curl --include --request PATCH \\\n  --header \"Authorization: Bearer ${FIREBASE_ID_TOKEN}\" \\\n  --header \"Content-Type: application/json\" \\\n  --data '{\"firstName\":\"Ravi\",\"middleName\":\"\",\"lastName\":\"Kumar\",\"alternateEmail\":\"\",\"primaryPhone\":\"+91 98765 43210\",\"secondaryPhone\":\"\",\"address\":\"Bengaluru, Karnataka\",\"employeeId\":\"AAP-1001\",\"role\":\"employee\",\"accountStatus\":\"approved\"}' \\\n  'http://localhost:7070/api/v1/users/ravi.kumar%40example.test'" }
+        ]
+      },
+      "delete": {
+        "tags": ["Users"],
+        "summary": "Delete a user profile",
+        "description": "Deletes the primary PostgreSQL profile and the associated minimal Firestore identity/access document. It does not delete the associated Firebase Authentication account. Requires admin role. If Firestore cleanup fails after PostgreSQL deletion, the API returns 502.",
+        "operationId": "deleteUser",
+        "security": [{ "FirebaseIDToken": [] }],
+        "responses": {
+          "204": { "description": "Profile deleted; response body is empty." },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/ServerError" }
+        },
+        "x-codeSamples": [
+          { "lang": "cURL", "label": "Delete user profile", "source": "curl --include --request DELETE \\\n  --header \"Authorization: Bearer ${FIREBASE_ID_TOKEN}\" \\\n  'http://localhost:7070/api/v1/users/ravi.kumar%40example.test'" }
+        ]
+      }
+    },
+    "/api/v1/users/bulk": {
+      "post": {
+        "tags": ["Users"],
+        "summary": "Bulk import user profiles from CSV",
+        "description": "Requires admin role. Upload multipart/form-data field `file`. Defaults: maximum upload 10 MiB and 5,000 CSV records. Include emailId or email plus either firstName or displayName; lastName is optional. Full profile rows are upserted in PostgreSQL; provided role values update the Firestore access assignments. Invalid rows reject the file before writes. A later PostgreSQL or Firestore failure can leave earlier rows committed; retries update PostgreSQL profile data and Firestore access metadata separately.",
+        "operationId": "bulkUploadUsers",
+        "security": [{ "FirebaseIDToken": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": { "type": "object", "required": ["file"], "properties": { "file": { "type": "string", "format": "binary", "description": "CSV file, maximum 10 MiB by default." } } },
+              "encoding": { "file": { "contentType": "text/csv" } }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "CSV imported.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BulkUploadResult" }, "examples": { "imported": { "value": { "imported": 2 } } } } } },
+          "400": {
+            "description": "Malformed CSV or invalid records; no profiles are written for validation failures.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/BulkUploadError" },
+                "examples": {
+                  "invalidRow": {
+                    "value": {
+                      "error": "validation error: CSV contains invalid rows; no profiles were saved",
+                      "result": {
+                        "imported": 0,
+                        "errors": ["row 3: firstName or displayName is required"]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "413": { "description": "Request exceeds configured size limit.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "examples": { "tooLarge": { "value": { "error": "CSV upload exceeds the configured size limit." } } } } } },
+          "500": { "$ref": "#/components/responses/ServerError" }
+        },
+        "x-codeSamples": [
+          { "lang": "cURL", "label": "Upload user CSV", "source": "curl --include --request POST \\\n  --header \"Authorization: Bearer ${FIREBASE_ID_TOKEN}\" \\\n  --form \"file=@users.csv;type=text/csv\" \\\n  http://localhost:7070/api/v1/users/bulk" }
+        ]
+      }
+    },
+    "/api/v1/auth/me": {
+      "get": {
+        "tags": ["Users"],
+        "summary": "Get authenticated identity and access roles",
+        "description": "Returns the Firebase UID, email, effective roles, accountStatus, and employmentStatus for the current authenticated user. Any valid Firebase ID token may call this endpoint; it does not grant profile access.",
+        "operationId": "getCurrentIdentity",
+        "security": [{ "FirebaseIDToken": [] }],
+        "responses": {
+          "200": { "description": "Authenticated identity details.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/IdentitySnapshot" }, "examples": { "admin": { "value": { "uid": "firebase-admin-100", "email": "admin@example.test", "roles": ["admin", "hr"], "accountStatus": "approved", "employmentStatus": "active" } } } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "500": { "$ref": "#/components/responses/ServerError" }
+        },
+        "x-codeSamples": [
+          { "lang": "cURL", "label": "Check current authenticated identity", "source": "curl --include --header \"Authorization: Bearer ${FIREBASE_ID_TOKEN}\" http://localhost:7070/api/v1/auth/me" }
+        ]
+      }
+    },
+    "/api/v1/users/by-employee-id/{employeeId}": {
+      "parameters": [
+        { "name": "employeeId", "in": "path", "required": true, "description": "Employee identifier from the profile.", "schema": { "type": "string" }, "example": "AAP-1001" }
+      ],
+      "get": {
+        "tags": ["Users"],
+        "summary": "Get employee profile by employee ID",
+        "description": "Returns one profile by employeeId. Requires an approved admin or hr account. Duplicate employee IDs return 409 rather than choosing an arbitrary profile.",
+        "operationId": "getUserByEmployeeID",
+        "security": [{ "FirebaseIDToken": [] }],
+        "responses": {
+          "200": { "description": "Employee profile returned.", "content": { "application/json": { "schema": { "type": "object", "properties": { "user": { "$ref": "#/components/schemas/UserProfile" } } }, "examples": { "employee": { "value": { "user": { "emailId": "ravi.kumar@example.test", "firstName": "Ravi", "middleName": "", "lastName": "Kumar", "employeeId": "AAP-1001", "role": "employee", "accountStatus": "approved", "employmentStatus": "active" } } } } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "500": { "$ref": "#/components/responses/ServerError" }
+        },
+        "x-codeSamples": [
+          { "lang": "cURL", "label": "Get employee by ID", "source": "curl --include --header \"Authorization: Bearer ${FIREBASE_ID_TOKEN}\" http://localhost:7070/api/v1/users/by-employee-id/AAP-1001" }
+        ]
+      }
+    },
+    "/api/v1/users/{emailId}/profile": {
+      "parameters": [
+        { "name": "emailId", "in": "path", "required": true, "description": "Normalized email key for the authenticated user's profile, or a target profile when called by admin/hr.", "schema": { "type": "string", "format": "email" }, "example": "jane@example.test" }
+      ],
+      "get": {
+        "tags": ["Users"],
+        "summary": "Get a safe profile view",
+        "description": "Requires an approved account. An employee may read only their own profile; admin/hr may read any profile. Returns editable profile fields, employeeId, and masked Aadhaar only.",
+        "operationId": "getOwnUserProfile",
+        "security": [{ "FirebaseIDToken": [] }],
+        "responses": {
+          "200": { "description": "Safe profile returned.", "content": { "application/json": { "schema": { "type": "object", "properties": { "user": { "type": "object", "properties": { "uid": { "type": "string" }, "emailId": { "type": "string", "format": "email" }, "firstName": { "type": "string" }, "middleName": { "type": "string" }, "lastName": { "type": "string" }, "alternateEmail": { "type": "string" }, "primaryPhone": { "type": "string" }, "secondaryPhone": { "type": "string" }, "address": { "type": "string" }, "employeeId": { "type": "string" }, "aadhaarMasked": { "type": "string" } } } } } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/ServerError" }
+        }
+      },
+      "patch": {
+        "tags": ["Users"],
+        "summary": "Update safe profile fields",
+        "description": "An approved employee may update only their own firstName, middleName, lastName, alternateEmail, primaryPhone, secondaryPhone, and address. Admin/hr may use this limited operation on any profile; full administrative updates use PUT/PATCH /api/v1/users/{emailId}. Identity, employeeId, Aadhaar, status, and roles cannot be changed here.",
+        "operationId": "updateOwnUserProfile",
+        "security": [{ "FirebaseIDToken": [] }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "type": "object", "required": ["firstName", "middleName", "lastName", "alternateEmail", "primaryPhone", "secondaryPhone", "address"], "additionalProperties": false, "properties": { "firstName": { "type": "string", "minLength": 1, "maxLength": 80 }, "middleName": { "type": "string", "maxLength": 80 }, "lastName": { "type": "string", "maxLength": 80 }, "alternateEmail": { "type": "string", "maxLength": 254 }, "primaryPhone": { "type": "string", "maxLength": 24 }, "secondaryPhone": { "type": "string", "maxLength": 24 }, "address": { "type": "string", "maxLength": 1000 } } } } }
+        },
+        "responses": {
+          "200": { "description": "Profile fields updated; response contains the safe profile view." },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "502": { "description": "PostgreSQL was updated but Firestore access synchronization failed; verify the affected record before retrying." }
+        }
+      }
+    },
+    "/api/v1/users/{emailId}/roles": {
+      "parameters": [
+        { "name": "emailId", "in": "path", "required": true, "description": "Normalized email key for the user profile.", "schema": { "type": "string", "format": "email" }, "example": "jane@example.test" }
+      ],
+      "patch": {
+        "tags": ["Users"],
+        "summary": "Set employee access roles",
+        "description": "Requires admin role. Accepts only admin, hr, and employee roles and updates the Firestore users/{emailId} access document only; no role is persisted in PostgreSQL. An administrator cannot remove their own admin role through this endpoint.",
+        "operationId": "setUserRoles",
+        "security": [{ "FirebaseIDToken": [] }],
+        "requestBody": { "$ref": "#/components/requestBodies/RoleUpdate" },
+        "responses": {
+          "200": { "description": "Roles updated.", "content": { "application/json": { "schema": { "type": "object", "properties": { "user": { "$ref": "#/components/schemas/UserProfile" } } }, "examples": { "rolesUpdated": { "value": { "user": { "emailId": "jane@example.test", "firstName": "Jane", "lastName": "Doe", "role": "admin,hr", "roles": ["admin", "hr"], "accountStatus": "approved" } } } } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "502": { "description": "The primary database write may have succeeded while the mirrored store write failed; verify the affected record before retrying.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "examples": { "partial": { "value": { "error": "Partial mutation: primary and mirrored store states may differ; verify the affected record before retrying." } } } } } },
+          "500": { "$ref": "#/components/responses/ServerError" }
+        },
+        "x-codeSamples": [
+          { "lang": "cURL", "label": "Set HR and admin roles", "source": "curl --include --request PATCH --header \"Authorization: Bearer ${FIREBASE_ID_TOKEN}\" --header \"Content-Type: application/json\" --data '{\"roles\":[\"admin\",\"hr\"]}' 'http://localhost:7070/api/v1/users/jane%40example.test/roles'" }
+        ]
+      }
+    },
+    "/api/v1/users/deactivate-by-employee-id": {
+      "post": {
+        "tags": ["Users"],
+        "summary": "Deactivate an employee by employee ID",
+        "description": "Requires admin role. Marks the profile employmentStatus=deactivated and accountStatus=rejected (so existing app access checks deny the account), stores the previous accountStatus for restoration, and disables the Firebase Authentication account. If disabling Firebase Auth fails after the profile write, the endpoint returns 502; inspect the profile and retry.",
+        "operationId": "deactivateEmployeeByID",
+        "security": [{ "FirebaseIDToken": [] }],
+        "requestBody": { "$ref": "#/components/requestBodies/EmployeeIDAction" },
+        "responses": {
+          "200": { "description": "Profile and Firebase Authentication account deactivated.", "content": { "application/json": { "schema": { "type": "object", "properties": { "user": { "$ref": "#/components/schemas/UserProfile" } } }, "examples": { "deactivated": { "value": { "user": { "emailId": "ravi.kumar@example.test", "employeeId": "AAP-1001", "role": "employee", "accountStatus": "rejected", "employmentStatus": "deactivated" } } } } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "502": { "description": "The primary database write may have succeeded while the mirrored store write failed; verify the affected record before retrying.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "examples": { "partial": { "value": { "error": "Partial mutation: primary and mirrored store states may differ; verify the affected record before retrying." } } } } } },
+          "500": { "$ref": "#/components/responses/ServerError" }
+        },
+        "x-codeSamples": [
+          { "lang": "cURL", "label": "Deactivate employee", "source": "curl --include --request POST --header \"Authorization: Bearer ${FIREBASE_ID_TOKEN}\" --header \"Content-Type: application/json\" --data '{\"employeeId\":\"AAP-1001\"}' http://localhost:7070/api/v1/users/deactivate-by-employee-id" }
+        ]
+      }
+    },
+    "/api/v1/users/activate-by-employee-id": {
+      "post": {
+        "tags": ["Users"],
+        "summary": "Reactivate a deactivated employee by employee ID",
+        "description": "Requires admin role and a profile previously deactivated by this backend. Re-enables the Firebase Authentication account and restores the profile's previous accountStatus.",
+        "operationId": "activateEmployeeByID",
+        "security": [{ "FirebaseIDToken": [] }],
+        "requestBody": { "$ref": "#/components/requestBodies/EmployeeIDAction" },
+        "responses": {
+          "200": { "description": "Profile reactivated.", "content": { "application/json": { "schema": { "type": "object", "properties": { "user": { "$ref": "#/components/schemas/UserProfile" } } }, "examples": { "active": { "value": { "user": { "emailId": "ravi.kumar@example.test", "employeeId": "AAP-1001", "role": "employee", "accountStatus": "approved", "employmentStatus": "active" } } } } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "502": { "description": "The primary database write may have succeeded while the mirrored store write failed; verify the affected record before retrying.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "500": { "$ref": "#/components/responses/ServerError" }
+        },
+        "x-codeSamples": [
+          { "lang": "cURL", "label": "Reactivate employee", "source": "curl --include --request POST --header \"Authorization: Bearer ${FIREBASE_ID_TOKEN}\" --header \"Content-Type: application/json\" --data '{\"employeeId\":\"AAP-1001\"}' http://localhost:7070/api/v1/users/activate-by-employee-id" }
+        ]
+      }
+    },
+    "/api/v1/locations": {
+      "get": {
+        "tags": ["Locations"],
+        "summary": "List location records",
+        "description": "Returns all location records from the primary PostgreSQL table, newest generatedAt first; the same records are mirrored to TimescaleDB for aggregates. Requires admin or hr role. The endpoint currently has no pagination or time-window filter.",
+        "operationId": "listLocations",
+        "security": [{ "FirebaseIDToken": [] }],
+        "responses": {
+          "200": {
+            "description": "Location records returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "locations": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/Location" }
+                    }
+                  }
+                },
+                "examples": {
+                  "records": {
+                    "value": {
+                      "locations": [
+                        {
+                          "id": "loc-1001",
+                          "uid": "firebase-uid-1001",
+                          "employeeId": "AAP-1001",
+                          "name": "Ravi Kumar",
+                          "email": "ravi.kumar@example.test",
+                          "phone": "+91 98765 43210",
+                          "role": "employee",
+                          "lat": 12.9731,
+                          "log": 77.5902,
+                          "accuracyMeters": 8.5,
+                          "batteryStatus": 82,
+                          "isOnShift": true,
+                          "shiftStartedAt": "09:00 AM",
+                          "generatedAt": "2026-11-23T09:30:00Z"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "500": { "$ref": "#/components/responses/ServerError" }
+        },
+        "x-codeSamples": [
+          { "lang": "cURL", "label": "List locations", "source": "curl --include \\\n  --header \"Authorization: Bearer ${FIREBASE_ID_TOKEN}\" \\\n  http://localhost:7070/api/v1/locations" }
+        ]
+      },
+      "post": {
+        "tags": ["Locations"],
+        "summary": "Create a location record",
+        "description": "Requires admin role. id is optional; if omitted, the backend generates one. generatedAt defaults to the current time. Coordinates are validated as latitude [-90,90] and longitude [-180,180] using the frontend-compatible `lat` and `log` fields. The record is written to PostgreSQL and mirrored to TimescaleDB; a replica failure after the primary write returns 502.",
+        "operationId": "createLocation",
+        "security": [{ "FirebaseIDToken": [] }],
+        "requestBody": { "$ref": "#/components/requestBodies/Location" },
+        "responses": {
+          "201": {
+            "description": "Location created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "location": { "$ref": "#/components/schemas/Location" }
+                  }
+                },
+                "examples": {
+                  "created": {
+                    "value": {
+                      "location": {
+                        "id": "loc-1001",
+                        "uid": "firebase-uid-1001",
+                        "employeeId": "AAP-1001",
+                        "lat": 12.9731,
+                        "log": 77.5902,
+                        "accuracyMeters": 8.5,
+                        "batteryStatus": 82,
+                        "isOnShift": true,
+                        "generatedAt": "2026-11-23T09:30:00Z"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "502": { "description": "The primary database write may have succeeded while the mirrored store write failed; verify the affected record before retrying.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "examples": { "partial": { "value": { "error": "Partial mutation: primary and mirrored store states may differ; verify the affected record before retrying." } } } } } },
+          "500": { "$ref": "#/components/responses/ServerError" }
+        },
+        "x-codeSamples": [
+          { "lang": "cURL", "label": "Create location", "source": "curl --include --request POST \\\n  --header \"Authorization: Bearer ${FIREBASE_ID_TOKEN}\" \\\n  --header \"Content-Type: application/json\" \\\n  --data '{\"uid\":\"firebase-uid-1001\",\"employeeId\":\"AAP-1001\",\"name\":\"Ravi Kumar\",\"email\":\"ravi.kumar@example.test\",\"phone\":\"+91 98765 43210\",\"role\":\"employee\",\"lat\":12.9731,\"log\":77.5902,\"accuracyMeters\":8.5,\"batteryStatus\":82,\"isOnShift\":true,\"shiftStartedAt\":\"09:00 AM\",\"generatedAt\":\"2026-11-23T09:30:00Z\"}' \\\n  http://localhost:7070/api/v1/locations" }
+        ]
+      }
+    },
+    "/api/v1/locations/{id}": {
+      "parameters": [
+        { "name": "id", "in": "path", "required": true, "description": "Location record ID returned by POST or GET.", "schema": { "type": "string" }, "example": "loc-1001" }
+      ],
+      "get": {
+        "tags": ["Locations"],
+        "summary": "Get a location record",
+        "description": "Returns one location record from the primary PostgreSQL table by ID. Requires admin or hr role.",
+        "operationId": "getLocation",
+        "security": [{ "FirebaseIDToken": [] }],
+        "responses": {
+          "200": { "description": "Location returned.", "content": { "application/json": { "schema": { "type": "object", "properties": { "location": { "$ref": "#/components/schemas/Location" } } }, "examples": { "record": { "value": { "location": { "id": "loc-1001", "uid": "firebase-uid-1001", "employeeId": "AAP-1001", "lat": 12.9731, "log": 77.5902, "batteryStatus": 82, "generatedAt": "2026-11-23T09:30:00Z" } } } } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/ServerError" }
+        },
+        "x-codeSamples": [
+          { "lang": "cURL", "label": "Get one location", "source": "curl --include \\\n  --header \"Authorization: Bearer ${FIREBASE_ID_TOKEN}\" \\\n  http://localhost:7070/api/v1/locations/loc-1001" }
+        ]
+      },
+      "put": {
+        "tags": ["Locations"],
+        "summary": "Replace a location record",
+        "description": "Requires admin role. Sends a complete location payload; path id is authoritative. createdAt is preserved and updatedAt is refreshed. The PostgreSQL primary record is updated then mirrored to TimescaleDB; a replica failure after the primary write returns 502.",
+        "operationId": "updateLocation",
+        "security": [{ "FirebaseIDToken": [] }],
+        "requestBody": { "$ref": "#/components/requestBodies/Location" },
+        "responses": {
+          "200": { "description": "Location updated.", "content": { "application/json": { "schema": { "type": "object", "properties": { "location": { "$ref": "#/components/schemas/Location" } } } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/ServerError" }
+        },
+        "x-codeSamples": [
+          { "lang": "cURL", "label": "Update location", "source": "curl --include --request PUT \\\n  --header \"Authorization: Bearer ${FIREBASE_ID_TOKEN}\" \\\n  --header \"Content-Type: application/json\" \\\n  --data '{\"uid\":\"firebase-uid-1001\",\"employeeId\":\"AAP-1001\",\"lat\":12.9740,\"log\":77.5910,\"accuracyMeters\":7,\"batteryStatus\":80,\"isOnShift\":true,\"generatedAt\":\"2026-11-23T09:35:00Z\"}' \\\n  http://localhost:7070/api/v1/locations/loc-1001" }
+        ]
+      },
+      "delete": {
+        "tags": ["Locations"],
+        "summary": "Delete a location record",
+        "description": "Deletes the location record from PostgreSQL and its TimescaleDB mirror. Requires admin role. A replica failure after the PostgreSQL delete returns 502.",
+        "operationId": "deleteLocation",
+        "security": [{ "FirebaseIDToken": [] }],
+        "responses": {
+          "204": { "description": "Location deleted; response body is empty." },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/ServerError" }
+        },
+        "x-codeSamples": [
+          { "lang": "cURL", "label": "Delete location", "source": "curl --include --request DELETE \\\n  --header \"Authorization: Bearer ${FIREBASE_ID_TOKEN}\" \\\n  http://localhost:7070/api/v1/locations/loc-1001" }
+        ]
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "FirebaseIDToken": { "type": "http", "scheme": "bearer", "bearerFormat": "Firebase ID token", "description": "Get an ID token from the Firebase client SDK and send it as Authorization: Bearer <token>." }
+    },
+    "schemas": {
+      "UserProfileInput": {
+        "type": "object",
+        "required": ["emailId"],
+        "anyOf": [{ "required": ["firstName"] }, { "required": ["displayName"] }],
+        "properties": {
+          "emailId": { "type": "string", "format": "email", "description": "Normalized email key and primary PostgreSQL profile key; Firestore uses users/{emailId} for identity/access metadata only." },
+          "uid": { "type": "string", "description": "Firebase Auth UID; identity metadata stored in Firestore and linked to the PostgreSQL profile." },
+          "firstName": { "type": "string", "maxLength": 80, "description": "Optional when displayName is provided." },
+          "middleName": { "type": "string", "maxLength": 80 },
+          "lastName": { "type": "string", "maxLength": 80, "description": "May be empty for a single-name profile." },
+          "alternateEmail": { "oneOf": [{ "type": "string", "const": "" }, { "type": "string", "format": "email", "maxLength": 254 }], "description": "Empty or a valid email address." },
+          "primaryPhone": { "type": "string" },
+          "secondaryPhone": { "type": "string" },
+          "phoneNumber": { "type": "string" },
+          "address": { "type": "string", "maxLength": 1000 },
+          "employeeId": { "type": "string", "maxLength": 80 },
+          "aadhaarNumber": { "type": "string", "description": "Sensitive personal data; limit access and avoid logging." },
+          "role": { "type": "string", "maxLength": 128, "default": "employee", "description": "Assigned access role stored in Firestore only; update existing assignments via PATCH /users/{emailId}/roles." },
+          "roles": { "type": "array", "items": { "type": "string" }, "description": "Assigned access roles stored in Firestore only." },
+          "accountStatus": { "type": "string", "enum": ["approved", "pending", "rejected"], "default": "approved" },
+          "displayName": { "type": "string" },
+          "photoURL": { "type": "string" },
+          "providers": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "UserProfile": {
+        "allOf": [
+          { "$ref": "#/components/schemas/UserProfileInput" },
+          { "type": "object", "properties": { "email": { "type": "string", "format": "email" }, "createdAt": { "type": "string", "format": "date-time" }, "updatedAt": { "type": "string", "format": "date-time" }, "deactivatedAt": { "type": "string", "format": "date-time", "description": "Most recent employee deactivation timestamp, when applicable." }, "activatedAt": { "type": "string", "format": "date-time", "description": "Most recent employee reactivation timestamp, when applicable." }, "employmentStatus": { "type": "string", "enum": ["active", "deactivated"], "description": "Employment state controlled through administrative operations." } } }
+        ]
+      },
+      "IdentitySnapshot": {
+        "type": "object",
+        "required": ["uid", "roles"],
+        "properties": {
+          "uid": { "type": "string" },
+          "email": { "type": "string" },
+          "roles": { "type": "array", "items": { "type": "string" } },
+          "accountStatus": { "type": "string" },
+          "employmentStatus": { "type": "string", "enum": ["active", "deactivated"] }
+        }
+      },
+      "Location": {
+        "type": "object",
+        "required": ["uid", "lat", "log"],
+        "properties": {
+          "id": { "type": "string", "description": "Optional on POST; generated when omitted." },
+          "uid": { "type": "string", "minLength": 1 },
+          "employeeId": { "type": "string" },
+          "name": { "type": "string", "maxLength": 200 },
+          "email": { "type": "string", "maxLength": 254 },
+          "phone": { "type": "string", "maxLength": 24 },
+          "role": { "type": "string", "maxLength": 128 },
+          "lat": { "type": "number", "minimum": -90, "maximum": 90, "description": "Latitude in decimal degrees." },
+          "log": { "type": "number", "minimum": -180, "maximum": 180, "description": "Longitude in decimal degrees; field name follows the existing frontend model." },
+          "accuracyMeters": { "type": "number", "minimum": 0, "maximum": 100000 },
+          "batteryStatus": { "type": "integer", "minimum": 0, "maximum": 100 },
+          "isOnShift": { "type": "boolean" },
+          "shiftStartedAt": { "type": "string" },
+          "generatedAt": { "type": "string", "format": "date-time", "description": "Defaults to server time; cannot be more than five minutes in the future." },
+          "createdAt": { "type": "string", "format": "date-time", "readOnly": true },
+          "updatedAt": { "type": "string", "format": "date-time", "readOnly": true }
+        }
+      },
+      "RemoteConfigSnapshot": {
+        "type": "object",
+        "required": ["parameters", "source"],
+        "properties": {
+          "parameters": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Only the keys in AAPTHA_REMOTE_CONFIG_KEYS are returned." },
+          "source": { "type": "string", "enum": ["server-template", "stale", "default", "disabled"] },
+          "fetchedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "BulkUploadResult": { "type": "object", "required": ["imported"], "properties": { "imported": { "type": "integer", "minimum": 0 } } },
+      "BulkUploadError": { "type": "object", "required": ["error"], "properties": { "error": { "type": "string" }, "result": { "$ref": "#/components/schemas/BulkUploadResult", "properties": { "errors": { "type": "array", "items": { "type": "string" } } } } } },
+      "Error": { "type": "object", "required": ["error"], "properties": { "error": { "type": "string" } } }
+    },
+    "requestBodies": {
+      "UserProfile": {
+        "required": true,
+        "description": "Complete editable user profile fields. emailId comes from the path for updates.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UserProfileInput" }, "examples": { "profile": { "value": { "firstName": "Ravi", "middleName": "", "lastName": "Kumar", "alternateEmail": "", "primaryPhone": "+91 98765 43210", "secondaryPhone": "", "address": "Bengaluru, Karnataka", "employeeId": "AAP-1001", "role": "employee", "accountStatus": "approved" } } } } }
+      },
+      "Location": {
+        "required": true,
+        "description": "Complete location record payload.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Location" }, "examples": { "location": { "value": { "uid": "firebase-uid-1001", "employeeId": "AAP-1001", "lat": 12.9731, "log": 77.5902, "accuracyMeters": 8.5, "batteryStatus": 82, "isOnShift": true, "generatedAt": "2026-11-23T09:30:00Z" } } } } }
+      },
+      "RoleUpdate": {
+        "required": true,
+        "description": "Roles to assign to the profile; accepted values are admin, hr, employee.",
+        "content": { "application/json": { "schema": { "type": "object", "required": ["roles"], "properties": { "roles": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "enum": ["admin", "hr", "employee"] } } } }, "examples": { "adminAndHR": { "value": { "roles": ["admin", "hr"] } } } } }
+      },
+      "EmployeeIDAction": {
+        "required": true,
+        "description": "Employee ID to deactivate or reactivate.",
+        "content": { "application/json": { "schema": { "type": "object", "required": ["employeeId"], "properties": { "employeeId": { "type": "string", "minLength": 1 } } }, "examples": { "employee": { "value": { "employeeId": "AAP-1001" } } } } }
+      }
+    },
+    "responses": {
+      "BadRequest": { "description": "Invalid JSON, validation error, or malformed CSV.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "examples": { "invalid": { "value": { "error": "validation error: emailId must be a valid email address" } } } } } },
+      "Unauthorized": { "description": "Missing, invalid, or expired Firebase ID token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "examples": { "missingToken": { "value": { "error": "A Firebase Bearer ID token is required." } } } } } },
+      "Forbidden": { "description": "Authenticated account lacks the required role or approval status.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "examples": { "roleRequired": { "value": { "error": "This account is not authorized for this operation." } } } } } },
+      "NotFound": { "description": "Requested profile or location does not exist.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "examples": { "missing": { "value": { "error": "record not found" } } } } } },
+      "Conflict": { "description": "A document with the same ID already exists.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "examples": { "exists": { "value": { "error": "record already exists" } } } } } },
+      "ServerError": { "description": "Unexpected backend, Firebase/Firestore, or PostgreSQL/TimescaleDB error.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" }, "examples": { "failure": { "value": { "error": "Unable to load the user profile." } } } } } }
+    }
+  }
+}

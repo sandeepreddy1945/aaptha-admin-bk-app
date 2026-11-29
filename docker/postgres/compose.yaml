@@ -1,0 +1,22 @@
+services:
+  postgres:
+    image: postgres:19.0-alpine
+    container_name: aaptha-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${AAPTHA_POSTGRES_DB:-aaptha_admin}
+      POSTGRES_USER: ${AAPTHA_POSTGRES_USER:-aaptha_admin}
+      POSTGRES_PASSWORD: ${AAPTHA_POSTGRES_PASSWORD:-aaptha_admin_pass}
+    ports:
+      - "127.0.0.1:${AAPTHA_POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${AAPTHA_POSTGRES_USER-aaptha_admin}\" -d \"$${AAPTHA_POSTGRES_DB:-aaptha_admin}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+volumes:
+  postgres_data:
