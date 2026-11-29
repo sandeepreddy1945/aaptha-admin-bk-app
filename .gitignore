@@ -1,0 +1,35 @@
+# Environment and secret files
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+*.p12
+*.pfx
+service-account*.json
+*-service-account*.json
+credentials*.json
+secrets/
+credentials/
+
+# Go build artifacts
+/bin/
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.out
+coverage.html
+bin/
+configs/*.json
+
+# Go workspace files
+go.work
+go.work.sum
+
+# Operating system files
+.DS_Store
+Thumbs.db
