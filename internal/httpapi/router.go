@@ -3,7 +3,6 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
-	"log"
 	"net/http"
 	"sort"
 	"strconv"
@@ -12,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/aaptha-admin-bk-app/internal/config"
+	"github.com/aaptha-admin-bk-app/internal/logging"
 	"github.com/aaptha-admin-bk-app/internal/models"
 	"github.com/aaptha-admin-bk-app/internal/remotecfg"
 	"github.com/aaptha-admin-bk-app/internal/service"
@@ -20,7 +20,7 @@ import (
 
 func NewRouter(cfg config.Config, firebaseStore *store.Firestore, users *service.Users, clients *service.Clients, clientFiles *service.ClientFiles, billing *service.Billing, onboarding *service.Onboarding, care *service.Care, inquiries *service.ContactInquiries, workflowItems *service.WorkflowItems, identifiers *service.Identifiers, addresses *service.Addresses, locations *service.Locations, remoteConfig *remotecfg.Service) *gin.Engine {
 	router := gin.New()
-	router.Use(gin.Logger(), gin.Recovery(), cors(cfg))
+	router.Use(gin.LoggerWithWriter(logging.Writer()), gin.RecoveryWithWriter(logging.Writer()), cors(cfg))
 	router.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
 
 	router.POST("/api/v1/contact-queries", publicContactInquiry(inquiries))
@@ -93,7 +93,7 @@ func getRemoteConfig(remoteConfig *remotecfg.Service) gin.HandlerFunc {
 		uid, _ := c.Get(uidContextKey)
 		snapshot, err := remoteConfig.Get(c.Request.Context(), map[string]any{"uid": uid})
 		if err != nil {
-			log.Printf("Firebase Remote Config unavailable; serving fallback values: %v", err)
+			logging.Errorf("Firebase Remote Config unavailable; serving fallback values: %v", err)
 		}
 		c.JSON(http.StatusOK, snapshot)
 	}
@@ -107,7 +107,7 @@ func getCurrentIdentity(users *service.Users) gin.HandlerFunc {
 		roles := extractRoles(claims)
 		profile, err := users.GetByUID(c.Request.Context(), uid)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			internalError(c, "Unable to load the authenticated profile.")
+			internalError(c, "Unable to load the authenticated profile.", err)
 			return
 		}
 		email := ""
@@ -245,7 +245,7 @@ func listUsers(users *service.Users) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		result, err := users.List(c.Request.Context())
 		if err != nil {
-			internalError(c, "Unable to list user profiles.")
+			internalError(c, "Unable to list user profiles.", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"users": result})
@@ -276,7 +276,7 @@ func createUser(users *service.Users) gin.HandlerFunc {
 		}
 		user, err := users.Get(c.Request.Context(), user.EmailID)
 		if err != nil {
-			internalError(c, "The profile was saved but could not be loaded.")
+			internalError(c, "The profile was saved but could not be loaded.", err)
 			return
 		}
 		c.JSON(http.StatusCreated, gin.H{"user": user})
@@ -297,7 +297,7 @@ func updateUser(users *service.Users) gin.HandlerFunc {
 		}
 		user, err := users.Get(c.Request.Context(), c.Param("emailId"))
 		if err != nil {
-			internalError(c, "The profile was updated but could not be loaded.")
+			internalError(c, "The profile was updated but could not be loaded.", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"user": user})
@@ -379,7 +379,7 @@ func updateOwnProfile(users *service.Users) gin.HandlerFunc {
 		}
 		user, err = users.Get(c.Request.Context(), c.Param("emailId"))
 		if err != nil {
-			internalError(c, "The profile was updated but could not be loaded.")
+			internalError(c, "The profile was updated but could not be loaded.", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"user": ownProfilePayload(user)})
@@ -431,7 +431,7 @@ func listLocations(locations *service.Locations) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		result, err := locations.List(c.Request.Context())
 		if err != nil {
-			internalError(c, "Unable to list locations.")
+			internalError(c, "Unable to list locations.", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"locations": result})
@@ -495,7 +495,7 @@ func listClients(clients *service.Clients) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		result, err := clients.List(c.Request.Context())
 		if err != nil {
-			internalError(c, "Unable to list client profiles.")
+			internalError(c, "Unable to list client profiles.", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"clients": result})
@@ -735,7 +735,7 @@ func respondError(c *gin.Context, err error, fallback string) {
 	case errors.Is(err, service.ErrOnboardingStorageUnavailable):
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Onboarding document storage is not configured."})
 	default:
-		internalError(c, fallback)
+		internalError(c, fallback, err)
 	}
 }
 
@@ -743,6 +743,11 @@ func badRequest(c *gin.Context, message string) {
 	c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": message})
 }
 
-func internalError(c *gin.Context, message string) {
+func internalError(c *gin.Context, message string, cause ...error) {
+	if len(cause) > 0 && cause[0] != nil {
+		logging.Errorf("%s: %v", message, cause[0])
+	} else {
+		logging.Errorf("%s", message)
+	}
 	c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": message})
 }

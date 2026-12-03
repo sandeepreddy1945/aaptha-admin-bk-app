@@ -6,11 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/mail"
 	"strings"
 	"time"
 
+	"github.com/aaptha-admin-bk-app/internal/logging"
 	"github.com/aaptha-admin-bk-app/internal/models"
 	"github.com/aaptha-admin-bk-app/internal/store"
 )
@@ -91,7 +91,7 @@ func (s *Users) cachedProfile(ctx context.Context, lookup string, value string) 
 		user, found, err = s.cache.GetByEmployeeID(ctx, value)
 	}
 	if err != nil {
-		log.Printf("read user profile cache failed: %v", err)
+		logging.Errorf("read user profile cache failed: %v", err)
 		return models.UserProfile{}, false
 	}
 	return user, found
@@ -102,7 +102,7 @@ func (s *Users) cacheProfile(ctx context.Context, user models.UserProfile) {
 		return
 	}
 	if err := s.cache.SetUser(ctx, user, s.cacheTTL); err != nil {
-		log.Printf("write user profile cache failed: %v", err)
+		logging.Errorf("write user profile cache failed: %v", err)
 	}
 }
 
@@ -111,7 +111,7 @@ func (s *Users) invalidateCachedProfile(ctx context.Context, user models.UserPro
 		return
 	}
 	if err := s.cache.InvalidateUser(ctx, user); err != nil {
-		log.Printf("invalidate user profile cache failed: %v", err)
+		logging.Errorf("invalidate user profile cache failed: %v", err)
 	}
 }
 

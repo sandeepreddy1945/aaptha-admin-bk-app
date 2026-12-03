@@ -1,0 +1,15 @@
+services:
+  casdoor:
+    image: casbin/casdoor-all-in-one:latest
+    container_name: casdoor-all-in-one
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      # Optional: sets the initial admin password automatically instead of using the web prompt
+      initAdminPassword: "change-me-123"
+    volumes:
+      - casdoor-data:/conf
+
+volumes:
+  casdoor-data:

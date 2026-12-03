@@ -1,5 +1,153 @@
-include:
-  - ./redis/compose.yaml
-  - ./rustfs/compose.yaml
-  - ./firebase/compose.yaml
-  - ./postgres/compose.yaml
+services:
+  traefik:
+    image: traefik:v3.5
+    container_name: aaptha-traefik
+    restart: unless-stopped
+    command:
+      - --api.dashboard=true
+      - --api.insecure=true
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.docker.network=aaptha-local-proxy
+      - --entrypoints.web.address=:80
+      - --ping=true
+    ports:
+      - "127.0.0.1:80:80"
+      - "127.0.0.1:3501:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.traefik-dashboard.rule=Host(`traefik.localhost`)"
+      - "traefik.http.routers.traefik-dashboard.entrypoints=web"
+      - "traefik.http.routers.traefik-dashboard.service=api@internal"
+    networks:
+      - proxy
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  postgres:
+    image: postgres:19.0-alpine
+    container_name: aaptha-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${AAPTHA_POSTGRES_DB:-aaptha_admin}
+      POSTGRES_USER: ${AAPTHA_POSTGRES_USER:-aaptha_admin}
+      POSTGRES_PASSWORD: ${AAPTHA_POSTGRES_PASSWORD:?Set AAPTHA_POSTGRES_PASSWORD in docker/.env}
+    ports:
+      - "127.0.0.1:${AAPTHA_POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks:
+      - proxy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  casdoor:
+    image: casbin/casdoor:latest
+    container_name: aaptha-casdoor
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      driverName: postgres
+      dataSourceName: "host=postgres port=5432 user=${AAPTHA_POSTGRES_USER:-aaptha_admin} password='${AAPTHA_POSTGRES_PASSWORD:?Set AAPTHA_POSTGRES_PASSWORD in docker/.env}' dbname=casdoor sslmode=disable"
+      dbName: casdoor
+      tableNamePrefix: ""
+      runmode: prod
+    volumes:
+      - casdoor-files:/files
+      - casdoor-logs:/logs
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=aaptha-local-proxy"
+      - "traefik.http.routers.casdoor.rule=Host(`casdoor.localhost`)"
+      - "traefik.http.routers.casdoor.entrypoints=web"
+      - "traefik.http.services.casdoor.loadbalancer.server.port=8000"
+    networks:
+      - proxy
+
+  redis:
+    image: redis:8.12.0-alpine
+    container_name: aaptha-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in docker/.env}"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in docker/.env}
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - proxy
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$${REDIS_PASSWORD}\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  rustfs:
+    image: rustfs/rustfs:latest
+    container_name: rustfs
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?Set RUSTFS_ACCESS_KEY in docker/.env}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?Set RUSTFS_SECRET_KEY in docker/.env}
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+    ports:
+      - "127.0.0.1:${RUSTFS_S3_PORT:-9500}:9000"
+    volumes:
+      - rustfs-data:/data
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=aaptha-local-proxy"
+      - "traefik.http.routers.rustfs-console.rule=Host(`rustfs.localhost`)"
+      - "traefik.http.routers.rustfs-console.entrypoints=web"
+      - "traefik.http.services.rustfs-console.loadbalancer.server.port=9001"
+    networks:
+      - proxy
+
+  firebase-emulator:
+    image: evolutecx/firebase-emulator:latest
+    container_name: firebase-emulator
+    restart: unless-stopped
+    environment:
+      FB_PROJECT_ID: ${AAPTHA_PROJECT_ID:-aaptha-mob-app}
+    ports:
+      - "127.0.0.1:${FIREBASE_AUTH_EMULATOR_PORT:-9099}:9099"
+      - "127.0.0.1:${FIRESTORE_EMULATOR_PORT:-8080}:8080"
+      - "127.0.0.1:${FIREBASE_STORAGE_EMULATOR_PORT:-9199}:9199"
+      - "127.0.0.1:${FIREBASE_DATABASE_EMULATOR_PORT:-9000}:9000"
+    volumes:
+      - ./firebase/firebase-data:/firebase/data:rw
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=aaptha-local-proxy"
+      - "traefik.http.routers.firebase-ui.rule=Host(`firebase.localhost`)"
+      - "traefik.http.routers.firebase-ui.entrypoints=web"
+      - "traefik.http.services.firebase-ui.loadbalancer.server.port=4000"
+    networks:
+      - proxy
+
+networks:
+  proxy:
+    name: aaptha-local-proxy
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis-data:
+  rustfs-data:
+  casdoor-files:
+  casdoor-logs:

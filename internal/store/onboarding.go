@@ -67,7 +67,7 @@ func (s *Postgres) EnsureOnboardingApplicant(ctx context.Context, uid, email, di
 }
 
 func (s *Postgres) ListOnboardingDocumentTypes(ctx context.Context, includeDisabled bool) ([]models.OnboardingDocumentType, error) {
-	query := `SELECT document_type, display_name, required, enabled, allowed_mime_types FROM onboarding_document_types`
+	query := `SELECT document_type, display_name, required, enabled, to_json(allowed_mime_types)::text FROM onboarding_document_types`
 	if !includeDisabled {
 		query += ` WHERE enabled = true`
 	}
@@ -80,12 +80,28 @@ func (s *Postgres) ListOnboardingDocumentTypes(ctx context.Context, includeDisab
 	items := make([]models.OnboardingDocumentType, 0)
 	for rows.Next() {
 		var item models.OnboardingDocumentType
-		if err := rows.Scan(&item.Type, &item.DisplayName, &item.Required, &item.Enabled, &item.AllowedMIMETypes); err != nil {
+		var allowedMIMETypesJSON string
+		if err := rows.Scan(&item.Type, &item.DisplayName, &item.Required, &item.Enabled, &allowedMIMETypesJSON); err != nil {
 			return nil, fmt.Errorf("scan onboarding document type: %w", err)
+		}
+		item.AllowedMIMETypes, err = decodeAllowedMIMETypes(allowedMIMETypesJSON)
+		if err != nil {
+			return nil, fmt.Errorf("decode allowed MIME types for onboarding document type %q: %w", item.Type, err)
 		}
 		items = append(items, item)
 	}
 	return items, rows.Err()
+}
+
+func decodeAllowedMIMETypes(encoded string) ([]string, error) {
+	var mimeTypes []string
+	if err := json.Unmarshal([]byte(encoded), &mimeTypes); err != nil {
+		return nil, err
+	}
+	if mimeTypes == nil {
+		mimeTypes = []string{}
+	}
+	return mimeTypes, nil
 }
 
 func (s *Postgres) SaveOnboardingDocumentType(ctx context.Context, item models.OnboardingDocumentType) error {

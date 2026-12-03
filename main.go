@@ -11,19 +11,37 @@ import (
 	"time"
 
 	"github.com/aaptha-admin-bk-app/internal/config"
+	"github.com/aaptha-admin-bk-app/internal/logging"
 	"github.com/aaptha-admin-bk-app/server"
 )
 
 func main() {
+	if err := logging.Init(""); err != nil {
+		log.New(os.Stderr, "", log.LstdFlags).Fatalf("initialize daily file logger: %v", err)
+	}
+	defer logging.Close()
+
+	if err := run(); err != nil {
+		logging.Errorf("API stopped: %v", err)
+		_ = logging.Close()
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	cfg, err := config.Load()
 	if err != nil {
-		log.Fatalf("load configuration: %v", err)
+		return err
 	}
 	app, err := server.New(context.Background(), cfg)
 	if err != nil {
-		log.Fatalf("initialize backend: %v", err)
+		return err
 	}
-	defer app.Close()
+	defer func() {
+		if err := app.Close(); err != nil {
+			logging.Errorf("close backend resources: %v", err)
+		}
+	}()
 
 	httpServer := &http.Server{
 		Addr:              cfg.Address,
@@ -32,17 +50,19 @@ func main() {
 	}
 	shutdown := make(chan os.Signal, 1)
 	signal.Notify(shutdown, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(shutdown)
 	go func() {
 		<-shutdown
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := httpServer.Shutdown(ctx); err != nil {
-			log.Printf("graceful shutdown failed: %v", err)
+			logging.Errorf("graceful shutdown failed: %v", err)
 		}
 	}()
 
-	log.Printf("Aaptha Admin API listening on %s", cfg.Address)
+	logging.Infof("Aaptha Admin API listening on %s", cfg.Address)
 	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatalf("serve API: %v", err)
+		return err
 	}
+	return nil
 }

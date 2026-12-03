@@ -5,11 +5,13 @@ import (
 	"fmt"
 	stdimage "image"
 	"image/png"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
+	"github.com/aaptha-admin-bk-app/internal/logging"
 	"github.com/johnfercher/maroto/v2"
 	"github.com/johnfercher/maroto/v2/pkg/components/col"
 	marotoimage "github.com/johnfercher/maroto/v2/pkg/components/image"
@@ -48,6 +50,10 @@ type lineItem struct {
 }
 
 func main() {
+	if err := logging.Init(""); err != nil {
+		log.New(os.Stderr, "", log.LstdFlags).Fatalf("initialize daily file logger: %v", err)
+	}
+	defer logging.Close()
 	if err := os.MkdirAll(filepath.Join("samples", "pdf"), 0o755); err != nil {
 		fatal(err)
 	}
@@ -61,8 +67,8 @@ func main() {
 	if err := generateQuotation(filepath.Join("samples", "pdf", "quotation-draft-sample.pdf"), logo); err != nil {
 		fatal(err)
 	}
-	fmt.Println("Generated samples/pdf/invoice-sample.pdf")
-	fmt.Println("Generated samples/pdf/quotation-draft-sample.pdf")
+	logging.Infof("Generated samples/pdf/invoice-sample.pdf")
+	logging.Infof("Generated samples/pdf/quotation-draft-sample.pdf")
 }
 
 func loadLogo(path string) ([]byte, error) {
@@ -360,6 +366,7 @@ func commaNumber(value int) string {
 }
 
 func fatal(err error) {
-	fmt.Fprintln(os.Stderr, err)
+	logging.Errorf("%v", err)
+	_ = logging.Close()
 	os.Exit(1)
 }

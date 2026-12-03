@@ -3,7 +3,6 @@ package httpapi
 import (
 	"fmt"
 	"io"
-	"log"
 	"mime"
 	"net/http"
 	"strconv"
@@ -12,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/aaptha-admin-bk-app/internal/config"
+	"github.com/aaptha-admin-bk-app/internal/logging"
 	"github.com/aaptha-admin-bk-app/internal/service"
 )
 
@@ -96,7 +96,7 @@ func downloadClientFile(files *service.ClientFiles) gin.HandlerFunc {
 		}
 		c.Status(http.StatusOK)
 		if _, err := io.Copy(c.Writer, body); err != nil {
-			log.Printf("stream client file download failed: %v", err)
+			logging.Errorf("stream client file download failed: %v", err)
 		}
 	}
 }

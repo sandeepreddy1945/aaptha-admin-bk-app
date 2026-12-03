@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
 	"github.com/aaptha-admin-bk-app/internal/config"
+	"github.com/aaptha-admin-bk-app/internal/logging"
 	"github.com/aaptha-admin-bk-app/internal/models"
 	"github.com/aaptha-admin-bk-app/internal/service"
 	"github.com/aaptha-admin-bk-app/internal/store"
@@ -408,7 +408,7 @@ func toolFailure(operation string, err error) *mcp.CallToolResult {
 	case errors.Is(err, service.ErrPartialMutation):
 		return mcp.NewToolResultError("Partial update: PostgreSQL profile, Firestore access metadata, and Firebase Auth state may differ; verify the employee state before retrying.")
 	default:
-		log.Printf("MCP tool %s failed (%T)", operation, err)
+		logging.Errorf("MCP tool %s failed (%T)", operation, err)
 		return mcp.NewToolResultError("The operation failed; inspect MCP server logs for the operation name.")
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"log"
 	"mime"
 	"net/http"
 	"strconv"
@@ -13,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/aaptha-admin-bk-app/internal/config"
+	"github.com/aaptha-admin-bk-app/internal/logging"
 	"github.com/aaptha-admin-bk-app/internal/models"
 	"github.com/aaptha-admin-bk-app/internal/service"
 )
@@ -60,7 +60,7 @@ func getMyOnboarding(onboarding *service.Onboarding) gin.HandlerFunc {
 		}
 		types, err := onboarding.ListDocumentTypes(c.Request.Context(), false)
 		if err != nil {
-			internalError(c, "Unable to load onboarding requirements.")
+			internalError(c, "Unable to load onboarding requirements.", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"application": application, "documentTypes": types})
@@ -71,7 +71,7 @@ func listOnboardingDocumentTypes(onboarding *service.Onboarding, includeDisabled
 	return func(c *gin.Context) {
 		types, err := onboarding.ListDocumentTypes(c.Request.Context(), includeDisabled)
 		if err != nil {
-			internalError(c, "Unable to load onboarding document types.")
+			internalError(c, "Unable to load onboarding document types.", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"documentTypes": types})
@@ -117,14 +117,14 @@ func uploadMyOnboardingDocument(cfg config.Config, onboarding *service.Onboardin
 		}
 		file, err := header.Open()
 		if err != nil {
-			internalError(c, "Unable to read the uploaded document.")
+			internalError(c, "Unable to read the uploaded document.", err)
 			return
 		}
 		defer file.Close()
 		prefix := make([]byte, 512)
 		n, readErr := io.ReadFull(file, prefix)
 		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
-			internalError(c, "Unable to inspect the uploaded document.")
+			internalError(c, "Unable to inspect the uploaded document.", readErr)
 			return
 		}
 		prefix = prefix[:n]
@@ -211,7 +211,7 @@ func reviewOnboardingApplication(users *service.Users, onboarding *service.Onboa
 			if profile, lookupErr := users.GetByID(c.Request.Context(), application.UserID); lookupErr == nil {
 				users.InvalidateCache(c.Request.Context(), profile)
 			} else {
-				log.Printf("onboarding review succeeded but employee cache invalidation lookup failed: %v", lookupErr)
+				logging.Errorf("onboarding review succeeded but employee cache invalidation lookup failed: %v", lookupErr)
 			}
 		}
 		if err != nil {

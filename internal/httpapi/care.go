@@ -81,7 +81,7 @@ func authorizeCareClient(cfg config.Config, users *service.Users, care *service.
 				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "This account is not authorized for care access."})
 				return
 			}
-			internalError(c, "Unable to authorize care access.")
+			internalError(c, "Unable to authorize care access.", err)
 			return
 		}
 		if user.AccountStatus != "approved" || user.EmploymentStatus == "deactivated" {
@@ -104,7 +104,7 @@ func authorizeCareClient(cfg config.Config, users *service.Users, care *service.
 		}
 		allowed, err := care.HasClientAccess(c.Request.Context(), user.ID, clientID)
 		if err != nil {
-			internalError(c, "Unable to verify the care-team assignment.")
+			internalError(c, "Unable to verify the care-team assignment.", err)
 			return
 		}
 		if !allowed {
