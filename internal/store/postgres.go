@@ -188,7 +188,7 @@ func scanUser(row rowScanner) (models.UserProfile, error) {
 	}
 	user.UID = uid.String
 	user.PreviousAccountStatus = previousStatus.String
-	user.Roles, _ = parseFirestoreRoles(user.Role)
+	user.Roles, _ = parseRoles(user.Role)
 	if len(providers) > 0 {
 		if err := json.Unmarshal(providers, &user.Providers); err != nil {
 			return models.UserProfile{}, fmt.Errorf("decode PostgreSQL user providers: %w", err)
@@ -249,10 +249,6 @@ func (s *Postgres) insertProfile(ctx context.Context, user models.UserProfile, c
 		return mapPostgresError("save PostgreSQL user profile", err)
 	}
 	return nil
-}
-
-func (s *Postgres) ImportLegacyUser(ctx context.Context, user models.UserProfile) error {
-	return s.insertProfile(ctx, user, ` ON CONFLICT (email_id) DO NOTHING`)
 }
 
 func (s *Postgres) CreateUser(ctx context.Context, user models.UserProfile) error {
@@ -325,17 +321,6 @@ func (s *Postgres) SetUserRole(ctx context.Context, emailID, role string) error 
 	}
 	if count == 0 {
 		return ErrNotFound
-	}
-	return nil
-}
-
-func (s *Postgres) SetUserUIDIfMissing(ctx context.Context, emailID, uid string) error {
-	if strings.TrimSpace(uid) == "" {
-		return nil
-	}
-	_, err := s.DB.ExecContext(ctx, `UPDATE user_profiles SET uid = $2 WHERE email_id = $1 AND uid IS NULL`, NormalizeEmail(emailID), uid)
-	if err != nil {
-		return fmt.Errorf("set missing PostgreSQL user UID: %w", err)
 	}
 	return nil
 }

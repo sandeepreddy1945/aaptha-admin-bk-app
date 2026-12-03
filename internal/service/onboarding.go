@@ -51,7 +51,7 @@ func NewOnboarding(repository OnboardingRepository, storage OnboardingObjectStor
 
 func (s *Onboarding) GetOrCreate(ctx context.Context, uid, email, displayName string) (models.EmployeeOnboarding, error) {
 	if strings.TrimSpace(uid) == "" || strings.TrimSpace(email) == "" {
-		return models.EmployeeOnboarding{}, invalid("a Firebase account with a verified email is required")
+		return models.EmployeeOnboarding{}, invalid("a Casdoor account with a verified email is required")
 	}
 	if _, err := s.repository.EnsureOnboardingApplicant(ctx, uid, email, displayName); err != nil {
 		return models.EmployeeOnboarding{}, err

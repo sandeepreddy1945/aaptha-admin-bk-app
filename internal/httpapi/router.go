@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	casdoorsdk "github.com/casdoor/casdoor-go-sdk/casdoorsdk"
 	"github.com/gin-gonic/gin"
 
 	"github.com/aaptha-admin-bk-app/internal/config"
@@ -18,14 +19,14 @@ import (
 	"github.com/aaptha-admin-bk-app/internal/store"
 )
 
-func NewRouter(cfg config.Config, firebaseStore *store.Firestore, users *service.Users, clients *service.Clients, clientFiles *service.ClientFiles, billing *service.Billing, onboarding *service.Onboarding, care *service.Care, inquiries *service.ContactInquiries, workflowItems *service.WorkflowItems, identifiers *service.Identifiers, addresses *service.Addresses, locations *service.Locations, remoteConfig *remotecfg.Service) *gin.Engine {
+func NewRouter(cfg config.Config, casdoor *casdoorsdk.Client, users *service.Users, clients *service.Clients, clientFiles *service.ClientFiles, billing *service.Billing, onboarding *service.Onboarding, care *service.Care, inquiries *service.ContactInquiries, workflowItems *service.WorkflowItems, identifiers *service.Identifiers, addresses *service.Addresses, locations *service.Locations, remoteConfig *remotecfg.Service) *gin.Engine {
 	router := gin.New()
 	router.Use(gin.LoggerWithWriter(logging.Writer()), gin.RecoveryWithWriter(logging.Writer()), cors(cfg))
 	router.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
 
 	router.POST("/api/v1/contact-queries", publicContactInquiry(inquiries))
 	api := router.Group("/api/v1")
-	api.Use(authenticate(cfg, firebaseStore))
+	api.Use(authenticate(cfg, casdoor))
 	userRead := requireRoles(cfg, users, "admin", "hr")
 	userWrite := requireRoles(cfg, users, "admin", "hr")
 	adminOnly := requireRoles(cfg, users, "admin")
@@ -725,7 +726,7 @@ func respondError(c *gin.Context, err error, fallback string) {
 	case errors.Is(err, store.ErrConflict):
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 	case errors.Is(err, service.ErrPartialMutation):
-		c.JSON(http.StatusBadGateway, gin.H{"error": "Partial mutation: primary and mirrored store states may differ; verify the affected record before retrying."})
+		c.JSON(http.StatusBadGateway, gin.H{"error": "Partial mutation: the affected record may be in an inconsistent state; verify it before retrying."})
 	case errors.Is(err, service.ErrValidation):
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 	case errors.Is(err, service.ErrStorageUnavailable):

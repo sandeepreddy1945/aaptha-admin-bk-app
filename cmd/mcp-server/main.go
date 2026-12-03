@@ -33,17 +33,6 @@ func run() error {
 		return fmt.Errorf("load configuration: %w", err)
 	}
 	ctx := context.Background()
-	storeConfig := cfg
-	storeConfig.RemoteConfigEnabled = false
-	firebaseStore, err := store.NewFirestore(ctx, storeConfig)
-	if err != nil {
-		return fmt.Errorf("initialize Firebase/Firestore: %w", err)
-	}
-	defer func() {
-		if err := firebaseStore.Close(); err != nil {
-			logging.Errorf("close Firestore client: %v", err)
-		}
-	}()
 	postgresStore, err := store.NewPostgres(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("initialize PostgreSQL: %w", err)
@@ -63,10 +52,7 @@ func run() error {
 		}
 	}()
 
-	users := service.NewUsersWithMirrorAndCache(postgresStore, firebaseStore, redisCache, cfg.UserCacheTTL)
-	if err := users.MigrateLegacyProfiles(ctx); err != nil {
-		return fmt.Errorf("initial Firestore-to-PostgreSQL profile migration: %w", err)
-	}
+	users := service.NewUsersWithCache(postgresStore, redisCache, cfg.UserCacheTTL)
 	mcp := mcpserver.NewMCPServer("aaptha-admin-users", "1.0.0")
 	if err := mcptools.RegisterUserTools(ctx, mcp, users, cfg); err != nil {
 		return fmt.Errorf("register user tools: %w", err)

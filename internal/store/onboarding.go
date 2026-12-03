@@ -13,7 +13,7 @@ import (
 func (s *Postgres) EnsureOnboardingApplicant(ctx context.Context, uid, email, displayName string) (models.EmployeeOnboarding, error) {
 	uid, email, displayName = strings.TrimSpace(uid), NormalizeEmail(email), strings.TrimSpace(displayName)
 	if uid == "" || email == "" {
-		return models.EmployeeOnboarding{}, fmt.Errorf("Firebase uid and email are required")
+		return models.EmployeeOnboarding{}, fmt.Errorf("user uid and email are required")
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {

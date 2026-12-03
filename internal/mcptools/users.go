@@ -63,7 +63,7 @@ func (t *userTools) registerMutationTools(server *mcpserver.MCPServer) {
 	server.AddTool(mcp.NewTool("user_create",
 		mcp.WithDescription("Create an employee profile. The access role defaults to employee and account status defaults to approved; change roles only with user_set_roles. Requires MCP mutations to be enabled and the configured operator to be an approved admin."),
 		mcp.WithString("emailId", mcp.Required(), mcp.Description("Unique email address for the profile.")),
-		mcp.WithString("uid", mcp.Description("Optional Firebase Auth UID to link to this profile.")),
+		mcp.WithString("uid", mcp.Description("Optional Casdoor user ID to link to this profile.")),
 		mcp.WithString("firstName", mcp.Description("Employee first name; firstName or displayName is required.")),
 		mcp.WithString("middleName", mcp.Description("Employee middle name.")),
 		mcp.WithString("lastName", mcp.Description("Optional employee last name; single-name profiles are supported.")),
@@ -74,8 +74,8 @@ func (t *userTools) registerMutationTools(server *mcpserver.MCPServer) {
 		mcp.WithString("address", mcp.Description("Employee address.")),
 		mcp.WithString("employeeId", mcp.Description("Employee identifier.")),
 		mcp.WithString("aadhaarNumber", mcp.Description("Highly sensitive Aadhaar number; supply only when required.")),
-		mcp.WithString("displayName", mcp.Description("Firebase display name, if available.")),
-		mcp.WithString("photoURL", mcp.Description("Firebase profile photo URL, if available.")),
+		mcp.WithString("displayName", mcp.Description("Display name, if available.")),
+		mcp.WithString("photoURL", mcp.Description("Profile photo URL, if available.")),
 	), t.create)
 
 	server.AddTool(mcp.NewTool("user_update",
@@ -96,7 +96,7 @@ func (t *userTools) registerMutationTools(server *mcpserver.MCPServer) {
 	), t.update)
 
 	server.AddTool(mcp.NewTool("user_delete",
-		mcp.WithDescription("Permanently delete the PostgreSQL profile and minimal Firestore identity/access document. This does not delete or disable the Firebase Authentication account. Requires confirm=true and an approved admin operator."),
+		mcp.WithDescription("Permanently delete the PostgreSQL profile. This does not delete the Casdoor user account. Requires confirm=true and an approved admin operator."),
 		mcp.WithString("emailId", mcp.Required(), mcp.Description("Email ID of the profile to delete.")),
 		mcp.WithBoolean("confirm", mcp.Required(), mcp.Description("Must be true to confirm deletion of the profile document.")),
 	), t.delete)
@@ -109,12 +109,12 @@ func (t *userTools) registerMutationTools(server *mcpserver.MCPServer) {
 	), t.setRoles)
 
 	server.AddTool(mcp.NewTool("employee_deactivate",
-		mcp.WithDescription("Deactivate an employee by employee ID. Blocks application access and disables the associated Firebase Auth account. Requires confirm=true and an approved admin operator."),
+		mcp.WithDescription("Deactivate an employee by employee ID. Blocks application access. Requires confirm=true and an approved admin operator."),
 		mcp.WithString("employeeId", mcp.Required(), mcp.Description("Employee identifier to deactivate.")),
 		mcp.WithBoolean("confirm", mcp.Required(), mcp.Description("Must be true to confirm deactivation.")),
 	), t.deactivate)
 	server.AddTool(mcp.NewTool("employee_activate",
-		mcp.WithDescription("Reactivate an employee previously deactivated by this workflow. Restores its previous account status and enables Firebase Auth. Requires confirm=true and an approved admin operator."),
+		mcp.WithDescription("Reactivate an employee previously deactivated by this workflow. Restores its previous account status. Requires confirm=true and an approved admin operator."),
 		mcp.WithString("employeeId", mcp.Required(), mcp.Description("Employee identifier to reactivate.")),
 		mcp.WithBoolean("confirm", mcp.Required(), mcp.Description("Must be true to confirm reactivation.")),
 	), t.activate)
@@ -271,7 +271,7 @@ func (t *userTools) delete(ctx context.Context, request mcp.CallToolRequest) (*m
 	if err := t.users.Delete(ctx, emailID); err != nil {
 		return toolFailure("user_delete", err), nil
 	}
-	return jsonResult(map[string]any{"deleted": true, "emailId": emailID, "firebaseAuthAccountDeleted": false})
+	return jsonResult(map[string]any{"deleted": true, "emailId": emailID})
 }
 
 func (t *userTools) setRoles(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -406,7 +406,7 @@ func toolFailure(operation string, err error) *mcp.CallToolResult {
 	case errors.Is(err, service.ErrValidation):
 		return mcp.NewToolResultError(err.Error())
 	case errors.Is(err, service.ErrPartialMutation):
-		return mcp.NewToolResultError("Partial update: PostgreSQL profile, Firestore access metadata, and Firebase Auth state may differ; verify the employee state before retrying.")
+		return mcp.NewToolResultError("Partial update: the employee profile may be only partially updated; verify the employee state before retrying.")
 	default:
 		logging.Errorf("MCP tool %s failed (%T)", operation, err)
 		return mcp.NewToolResultError("The operation failed; inspect MCP server logs for the operation name.")

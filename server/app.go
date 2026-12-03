@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	casdoorsdk "github.com/casdoor/casdoor-go-sdk/casdoorsdk"
 	"github.com/gin-gonic/gin"
 
 	"github.com/aaptha-admin-bk-app/internal/config"
@@ -27,33 +28,25 @@ type Application struct {
 	Identifiers      *service.Identifiers
 	Addresses        *service.Addresses
 	Locations        *service.Locations
-	Store            *store.Firestore
 	Postgres         *store.Postgres
 	Timescale        *store.Timescale
 	Redis            *store.RedisCache
 }
 
 func New(ctx context.Context, cfg config.Config) (*Application, error) {
-	firebaseStore, err := store.NewFirestore(ctx, cfg)
-	if err != nil {
-		return nil, err
-	}
 	postgresStore, err := store.NewPostgres(ctx, cfg)
 	if err != nil {
-		_ = firebaseStore.Close()
 		return nil, err
 	}
 	timescaleStore, err := store.NewTimescale(ctx, cfg)
 	if err != nil {
 		_ = postgresStore.Close()
-		_ = firebaseStore.Close()
 		return nil, err
 	}
 	redisCache, err := store.NewRedisCache(cfg.RedisURL)
 	if err != nil {
 		_ = timescaleStore.Close()
 		_ = postgresStore.Close()
-		_ = firebaseStore.Close()
 		return nil, err
 	}
 	rustFS, err := store.NewRustFS(cfg)
@@ -61,7 +54,6 @@ func New(ctx context.Context, cfg config.Config) (*Application, error) {
 		_ = redisCache.Close()
 		_ = timescaleStore.Close()
 		_ = postgresStore.Close()
-		_ = firebaseStore.Close()
 		return nil, err
 	}
 	invoiceStore, err := rustFS.ForBucket(cfg.RustFSInvoiceBucket)
@@ -69,7 +61,6 @@ func New(ctx context.Context, cfg config.Config) (*Application, error) {
 		_ = redisCache.Close()
 		_ = timescaleStore.Close()
 		_ = postgresStore.Close()
-		_ = firebaseStore.Close()
 		return nil, err
 	}
 	onboardingStore, err := rustFS.ForBucket(cfg.RustFSOnboardingBucket)
@@ -77,17 +68,9 @@ func New(ctx context.Context, cfg config.Config) (*Application, error) {
 		_ = redisCache.Close()
 		_ = timescaleStore.Close()
 		_ = postgresStore.Close()
-		_ = firebaseStore.Close()
 		return nil, err
 	}
-	users := service.NewUsersWithMirrorAndCache(postgresStore, firebaseStore, redisCache, cfg.UserCacheTTL)
-	if err := users.MigrateLegacyProfiles(ctx); err != nil {
-		_ = redisCache.Close()
-		_ = timescaleStore.Close()
-		_ = postgresStore.Close()
-		_ = firebaseStore.Close()
-		return nil, fmt.Errorf("initial Firestore-to-PostgreSQL profile migration: %w", err)
-	}
+	users := service.NewUsersWithCache(postgresStore, redisCache, cfg.UserCacheTTL)
 	clients := service.NewClients(postgresStore)
 	var clientFileStorage service.ClientFileStorage
 	if rustFS != nil {
@@ -114,12 +97,19 @@ func New(ctx context.Context, cfg config.Config) (*Application, error) {
 		_ = redisCache.Close()
 		_ = timescaleStore.Close()
 		_ = postgresStore.Close()
-		_ = firebaseStore.Close()
 		return nil, fmt.Errorf("initial PostgreSQL/TimescaleDB location sync: %w", err)
 	}
-	remoteConfig := remotecfg.New(firebaseStore.RemoteConfig, cfg.RemoteConfigEnabled, cfg.RemoteConfigCacheTTL, cfg.RemoteConfigKeys)
+	casdoorClient := casdoorsdk.NewClient(cfg.CasdoorEndpoint, cfg.CasdoorClientID, cfg.CasdoorClientSecret, cfg.CasdoorCertificate, cfg.CasdoorOrganization, cfg.CasdoorApplication)
+	remoteConfigClient, err := store.NewRemoteConfig(ctx, cfg)
+	if err != nil {
+		_ = redisCache.Close()
+		_ = timescaleStore.Close()
+		_ = postgresStore.Close()
+		return nil, err
+	}
+	remoteConfig := remotecfg.New(remoteConfigClient, cfg.RemoteConfigEnabled, cfg.RemoteConfigCacheTTL, cfg.RemoteConfigKeys)
 	return &Application{
-		Router:           httpapi.NewRouter(cfg, firebaseStore, users, clients, clientFiles, billing, onboarding, care, contactInquiries, workflowItems, identifiers, addresses, locations, remoteConfig),
+		Router:           httpapi.NewRouter(cfg, casdoorClient, users, clients, clientFiles, billing, onboarding, care, contactInquiries, workflowItems, identifiers, addresses, locations, remoteConfig),
 		Users:            users,
 		Clients:          clients,
 		ClientFiles:      clientFiles,
@@ -131,7 +121,6 @@ func New(ctx context.Context, cfg config.Config) (*Application, error) {
 		Identifiers:      identifiers,
 		Addresses:        addresses,
 		Locations:        locations,
-		Store:            firebaseStore,
 		Postgres:         postgresStore,
 		Timescale:        timescaleStore,
 		Redis:            redisCache,
@@ -139,5 +128,5 @@ func New(ctx context.Context, cfg config.Config) (*Application, error) {
 }
 
 func (a *Application) Close() error {
-	return errors.Join(a.Redis.Close(), a.Timescale.Close(), a.Postgres.Close(), a.Store.Close())
+	return errors.Join(a.Redis.Close(), a.Timescale.Close(), a.Postgres.Close())
 }

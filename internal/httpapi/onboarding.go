@@ -33,7 +33,7 @@ func registerOnboardingRoutes(api *gin.RouterGroup, cfg config.Config, users *se
 	routes.GET("/documents/:documentId", staffOnly, downloadOnboardingDocument(onboarding))
 }
 
-func firebaseIdentity(c *gin.Context) (string, string, string, bool) {
+func authIdentity(c *gin.Context) (string, string, string, bool) {
 	uidValue, _ := c.Get(uidContextKey)
 	uid, ok := uidValue.(string)
 	if !ok || strings.TrimSpace(uid) == "" {
@@ -48,9 +48,9 @@ func firebaseIdentity(c *gin.Context) (string, string, string, bool) {
 
 func getMyOnboarding(onboarding *service.Onboarding) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		uid, email, displayName, ok := firebaseIdentity(c)
+		uid, email, displayName, ok := authIdentity(c)
 		if !ok || email == "" {
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "A Firebase account with an email claim is required."})
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "A Casdoor account with an email claim is required."})
 			return
 		}
 		application, err := onboarding.GetOrCreate(c.Request.Context(), uid, email, displayName)
@@ -130,9 +130,9 @@ func uploadMyOnboardingDocument(cfg config.Config, onboarding *service.Onboardin
 		prefix = prefix[:n]
 		contentType, _, _ := mime.ParseMediaType(http.DetectContentType(prefix))
 		body := io.MultiReader(bytes.NewReader(prefix), file)
-		uid, email, displayName, ok := firebaseIdentity(c)
+		uid, email, displayName, ok := authIdentity(c)
 		if !ok || email == "" {
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "A Firebase account with an email claim is required."})
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "A Casdoor account with an email claim is required."})
 			return
 		}
 		application, err := onboarding.UploadDocument(c.Request.Context(), uid, email, displayName,
@@ -151,7 +151,7 @@ func uploadMyOnboardingDocument(cfg config.Config, onboarding *service.Onboardin
 
 func submitMyOnboarding(onboarding *service.Onboarding) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		uid, _, _, ok := firebaseIdentity(c)
+		uid, _, _, ok := authIdentity(c)
 		if !ok {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Authentication required."})
 			return

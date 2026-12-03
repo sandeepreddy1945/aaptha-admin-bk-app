@@ -30,22 +30,11 @@ type UserRepository interface {
 	GeneratePublicID(context.Context, string) (string, error)
 	GetUserByUID(context.Context, string) (models.UserProfile, error)
 	GetUserByEmployeeID(context.Context, string) (models.UserProfile, error)
-	ImportLegacyUser(context.Context, models.UserProfile) error
-	SetUserUIDIfMissing(context.Context, string, string) error
 	SetUserRole(context.Context, string, string) error
 	CreateUser(context.Context, models.UserProfile) error
 	UpdateUser(context.Context, models.UserProfile) error
 	DeleteUser(context.Context, string) error
 	BulkUpsertUsers(context.Context, []models.UserProfile) error
-}
-
-type UserMirror interface {
-	ListUsers(context.Context) ([]models.UserProfile, error)
-	GetUserAccess(context.Context, string) (models.UserProfile, error)
-	UpsertUser(context.Context, models.UserProfile) error
-	SetUserRoles(context.Context, string, []string) error
-	SetAuthDisabled(context.Context, models.UserProfile, bool) error
-	DeleteMirroredUser(context.Context, string) error
 }
 
 type UserCache interface {
@@ -58,21 +47,16 @@ type UserCache interface {
 
 type Users struct {
 	repository UserRepository
-	mirror     UserMirror
 	cache      UserCache
 	cacheTTL   time.Duration
 }
 
 func NewUsers(repository UserRepository) *Users {
-	return NewUsersWithMirror(repository, nil)
+	return NewUsersWithCache(repository, nil, 0)
 }
 
-func NewUsersWithMirror(repository UserRepository, mirror UserMirror) *Users {
-	return NewUsersWithMirrorAndCache(repository, mirror, nil, 0)
-}
-
-func NewUsersWithMirrorAndCache(repository UserRepository, mirror UserMirror, cache UserCache, cacheTTL time.Duration) *Users {
-	return &Users{repository: repository, mirror: mirror, cache: cache, cacheTTL: cacheTTL}
+func NewUsersWithCache(repository UserRepository, cache UserCache, cacheTTL time.Duration) *Users {
+	return &Users{repository: repository, cache: cache, cacheTTL: cacheTTL}
 }
 
 func (s *Users) cachedProfile(ctx context.Context, lookup string, value string) (models.UserProfile, bool) {
@@ -119,104 +103,24 @@ func (s *Users) InvalidateCache(ctx context.Context, user models.UserProfile) {
 	s.invalidateCachedProfile(ctx, user)
 }
 
-func (s *Users) syncMirror(ctx context.Context, email string) error {
-	if s.mirror == nil {
-		return nil
-	}
-	user, err := s.repository.GetUser(ctx, email)
-	if err != nil {
-		return fmt.Errorf("read PostgreSQL profile for Firestore access sync: %w", err)
-	}
-	if err := s.mirror.UpsertUser(ctx, user); err != nil {
-		return fmt.Errorf("write Firestore user access data: %w", err)
-	}
-	return nil
-}
-
-// MigrateLegacyProfiles imports profile-bearing Firestore users once, then replaces each
-// migrated Firestore document with identity and access metadata only.
-func (s *Users) MigrateLegacyProfiles(ctx context.Context) error {
-	if s.mirror == nil {
-		return nil
-	}
-	legacyUsers, err := s.mirror.ListUsers(ctx)
-	if err != nil {
-		return fmt.Errorf("list Firestore users for profile migration: %w", err)
-	}
-	for _, legacy := range legacyUsers {
-		legacy.EmailID = store.NormalizeEmail(legacy.EmailID)
-		if legacy.EmailID == "" {
-			continue
-		}
-		if hasProfileDetails(legacy) {
-			if err := s.repository.ImportLegacyUser(ctx, legacy); err != nil {
-				return fmt.Errorf("import legacy Firestore profile %q: %w", legacy.EmailID, err)
-			}
-		}
-		user, err := s.repository.GetUser(ctx, legacy.EmailID)
-		if errors.Is(err, store.ErrNotFound) {
-			// Keep identity-only documents that do not have a legacy profile row.
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("read PostgreSQL profile after migration for %q: %w", legacy.EmailID, err)
-		}
-		if user.UID == "" && legacy.UID != "" {
-			if err := s.repository.SetUserUIDIfMissing(ctx, user.EmailID, legacy.UID); err != nil {
-				return fmt.Errorf("link Firebase UID for migrated profile %q: %w", legacy.EmailID, err)
-			}
-			user.UID = legacy.UID
-		}
-		legacyRole := strings.TrimSpace(legacy.Role)
-		if legacyRole == "" && len(legacy.Roles) > 0 {
-			legacyRole = strings.Join(legacy.Roles, ",")
-		}
-		if legacyRole != "" {
-			if err := s.repository.SetUserRole(ctx, user.EmailID, legacyRole); err != nil {
-				return fmt.Errorf("save PostgreSQL roles for migrated profile %q: %w", legacy.EmailID, err)
-			}
-			user.Role = legacyRole
-		}
-		user.Roles = legacy.Roles
-		if user.DisplayName == "" {
-			user.DisplayName = legacy.DisplayName
-		}
-		if user.PhotoURL == "" {
-			user.PhotoURL = legacy.PhotoURL
-		}
-		if err := s.mirror.UpsertUser(ctx, user); err != nil {
-			return fmt.Errorf("reduce Firestore profile %q to access data: %w", legacy.EmailID, err)
-		}
-		s.invalidateCachedProfile(ctx, legacy)
-		s.invalidateCachedProfile(ctx, user)
-	}
-	return nil
-}
-
 func (s *Users) List(ctx context.Context) ([]models.UserProfile, error) {
 	users, err := s.repository.ListUsers(ctx)
 	if err != nil {
 		return nil, err
-	}
-	for index := range users {
-		users[index], err = s.hydrateAccess(ctx, users[index])
-		if err != nil {
-			return nil, err
-		}
 	}
 	return users, nil
 }
 
 func (s *Users) Get(ctx context.Context, email string) (models.UserProfile, error) {
 	if user, found := s.cachedProfile(ctx, "email", email); found {
-		return s.hydrateAccess(ctx, user)
+		return user, nil
 	}
 	user, err := s.repository.GetUser(ctx, email)
 	if err != nil {
 		return models.UserProfile{}, err
 	}
 	s.cacheProfile(ctx, user)
-	return s.hydrateAccess(ctx, user)
+	return user, nil
 }
 
 func (s *Users) GetByID(ctx context.Context, id int64) (models.UserProfile, error) {
@@ -227,19 +131,19 @@ func (s *Users) GetByID(ctx context.Context, id int64) (models.UserProfile, erro
 	if err != nil {
 		return models.UserProfile{}, err
 	}
-	return s.hydrateAccess(ctx, user)
+	return user, nil
 }
 
 func (s *Users) GetByUID(ctx context.Context, uid string) (models.UserProfile, error) {
 	if user, found := s.cachedProfile(ctx, "uid", uid); found {
-		return s.hydrateAccess(ctx, user)
+		return user, nil
 	}
 	user, err := s.repository.GetUserByUID(ctx, uid)
 	if err != nil {
 		return models.UserProfile{}, err
 	}
 	s.cacheProfile(ctx, user)
-	return s.hydrateAccess(ctx, user)
+	return user, nil
 }
 
 func (s *Users) GetByEmployeeID(ctx context.Context, employeeID string) (models.UserProfile, error) {
@@ -248,48 +152,14 @@ func (s *Users) GetByEmployeeID(ctx context.Context, employeeID string) (models.
 		return models.UserProfile{}, invalid("employeeId is required")
 	}
 	if user, found := s.cachedProfile(ctx, "employeeId", employeeID); found {
-		return s.hydrateAccess(ctx, user)
+		return user, nil
 	}
 	user, err := s.repository.GetUserByEmployeeID(ctx, employeeID)
 	if err != nil {
 		return models.UserProfile{}, err
 	}
 	s.cacheProfile(ctx, user)
-	return s.hydrateAccess(ctx, user)
-}
-
-func (s *Users) hydrateAccess(ctx context.Context, user models.UserProfile) (models.UserProfile, error) {
-	if s.mirror == nil {
-		return user, nil
-	}
-	access, err := s.mirror.GetUserAccess(ctx, user.EmailID)
-	if errors.Is(err, store.ErrNotFound) {
-		return user, nil
-	}
-	if err != nil {
-		return models.UserProfile{}, fmt.Errorf("load Firestore user access data: %w", err)
-	}
-	user.Role = access.Role
-	user.Roles = access.Roles
-	if user.UID == "" {
-		user.UID = access.UID
-	}
-	if user.Email == "" {
-		user.Email = access.Email
-	}
-	if user.DisplayName == "" {
-		user.DisplayName = access.DisplayName
-	}
-	if user.PhotoURL == "" {
-		user.PhotoURL = access.PhotoURL
-	}
 	return user, nil
-}
-
-func hasProfileDetails(user models.UserProfile) bool {
-	return user.LegacyProfile || user.DisplayName != "" || user.FirstName != "" || user.MiddleName != "" || user.LastName != "" ||
-		user.AlternateEmail != "" || user.PrimaryPhone != "" || user.SecondaryPhone != "" ||
-		user.PhoneNumber != "" || user.Address != "" || user.EmployeeID != "" || user.AadhaarNumber != ""
 }
 
 func (s *Users) SetRoles(ctx context.Context, actorUID, email string, requestedRoles []string) (models.UserProfile, error) {
@@ -304,9 +174,6 @@ func (s *Users) SetRoles(ctx context.Context, actorUID, email string, requestedR
 	if actorUID != "" && user.UID == actorUID && containsRole(currentRoles(user), "admin") && !containsRole(roles, "admin") {
 		return models.UserProfile{}, ErrConflict
 	}
-	if s.mirror == nil {
-		return models.UserProfile{}, errors.New("Firestore access store is required to update roles")
-	}
 	role := strings.Join(roles, ",")
 	if err := s.repository.SetUserRole(ctx, user.EmailID, role); err != nil {
 		return models.UserProfile{}, err
@@ -314,9 +181,6 @@ func (s *Users) SetRoles(ctx context.Context, actorUID, email string, requestedR
 	user.Role = role
 	user.Roles = roles
 	s.invalidateCachedProfile(ctx, user)
-	if err := s.mirror.SetUserRoles(ctx, user.EmailID, roles); err != nil {
-		return user, fmt.Errorf("%w: PostgreSQL roles were updated but Firestore role synchronization failed: %v", ErrPartialMutation, err)
-	}
 	return user, nil
 }
 
@@ -341,15 +205,6 @@ func (s *Users) DeactivateByEmployeeID(ctx context.Context, employeeID, actorUID
 		}
 		s.invalidateCachedProfile(ctx, user)
 	}
-	if err := s.syncMirror(ctx, user.EmailID); err != nil {
-		return user, fmt.Errorf("%w: profile was blocked but Firestore access synchronization failed: %v", ErrPartialMutation, err)
-	}
-	if s.mirror == nil {
-		return user, fmt.Errorf("%w: Firebase Auth store is unavailable", ErrPartialMutation)
-	}
-	if err := s.mirror.SetAuthDisabled(ctx, user, true); err != nil {
-		return user, fmt.Errorf("%w: profile is blocked, but disabling its Firebase Auth account failed: %v", ErrPartialMutation, err)
-	}
 	return user, nil
 }
 
@@ -361,12 +216,6 @@ func (s *Users) ActivateByEmployeeID(ctx context.Context, employeeID string) (mo
 	if user.EmploymentStatus != "deactivated" {
 		return models.UserProfile{}, ErrConflict
 	}
-	if s.mirror == nil {
-		return models.UserProfile{}, errors.New("Firebase Auth store is unavailable")
-	}
-	if err := s.mirror.SetAuthDisabled(ctx, user, false); err != nil {
-		return models.UserProfile{}, err
-	}
 	user.AccountStatus = user.PreviousAccountStatus
 	if user.AccountStatus == "" {
 		user.AccountStatus = "approved"
@@ -375,12 +224,9 @@ func (s *Users) ActivateByEmployeeID(ctx context.Context, employeeID string) (mo
 	user.ActivatedAt = time.Now().UTC()
 	user.PreviousAccountStatus = ""
 	if err := s.repository.UpdateUser(ctx, user); err != nil {
-		return models.UserProfile{}, fmt.Errorf("%w: Firebase Auth account re-enabled, but saving profile activation failed: %v", ErrPartialMutation, err)
+		return models.UserProfile{}, err
 	}
 	s.invalidateCachedProfile(ctx, user)
-	if err := s.syncMirror(ctx, user.EmailID); err != nil {
-		return user, fmt.Errorf("%w: profile and Firebase Auth account were reactivated but Firestore access synchronization failed: %v", ErrPartialMutation, err)
-	}
 	return user, nil
 }
 
@@ -473,30 +319,10 @@ func (s *Users) Create(ctx context.Context, user models.UserProfile) error {
 		}
 	}
 	user.Email = user.EmailID
-	initializeRoles := false
-	if s.mirror != nil {
-		access, accessErr := s.mirror.GetUserAccess(ctx, user.EmailID)
-		switch {
-		case errors.Is(accessErr, store.ErrNotFound):
-			initializeRoles = true
-		case accessErr != nil:
-			return accessErr
-		default:
-			initializeRoles = access.Role == "" && len(access.Roles) == 0
-		}
-	}
 	if err := s.repository.CreateUser(ctx, user); err != nil {
 		return err
 	}
 	s.invalidateCachedProfile(ctx, user)
-	if err := s.syncMirror(ctx, user.EmailID); err != nil {
-		return fmt.Errorf("%w: PostgreSQL profile was created but Firestore access sync failed: %v", ErrPartialMutation, err)
-	}
-	if initializeRoles && s.mirror != nil {
-		if err := s.mirror.SetUserRoles(ctx, user.EmailID, user.Roles); err != nil {
-			return fmt.Errorf("%w: PostgreSQL profile was created but Firestore role assignment failed: %v", ErrPartialMutation, err)
-		}
-	}
 	return nil
 }
 
@@ -545,9 +371,6 @@ func (s *Users) Update(ctx context.Context, user models.UserProfile) error {
 	}
 	s.invalidateCachedProfile(ctx, current)
 	s.invalidateCachedProfile(ctx, user)
-	if err := s.syncMirror(ctx, user.EmailID); err != nil {
-		return fmt.Errorf("%w: PostgreSQL profile was updated but Firestore access sync failed: %v", ErrPartialMutation, err)
-	}
 	return nil
 }
 
@@ -571,11 +394,6 @@ func (s *Users) Delete(ctx context.Context, email string) error {
 		user.EmailID = email
 	}
 	s.invalidateCachedProfile(ctx, user)
-	if s.mirror != nil {
-		if err := s.mirror.DeleteMirroredUser(ctx, email); err != nil {
-			return fmt.Errorf("%w: PostgreSQL profile was deleted but Firestore access data may remain: %v", ErrPartialMutation, err)
-		}
-	}
 	return nil
 }
 
@@ -690,18 +508,6 @@ func (s *Users) BulkUpload(ctx context.Context, source io.Reader, maxRows int) (
 	result.Imported = len(users)
 	for _, user := range users {
 		s.invalidateCachedProfile(ctx, user)
-	}
-	if s.mirror != nil {
-		for _, user := range users {
-			if err := s.syncMirror(ctx, user.EmailID); err != nil {
-				return result, fmt.Errorf("%w: PostgreSQL bulk import succeeded but Firestore access sync failed: %v", ErrPartialMutation, err)
-			}
-			if len(user.Roles) > 0 {
-				if err := s.mirror.SetUserRoles(ctx, user.EmailID, user.Roles); err != nil {
-					return result, fmt.Errorf("%w: PostgreSQL bulk import succeeded but Firestore role update failed: %v", ErrPartialMutation, err)
-				}
-			}
-		}
 	}
 	return result, nil
 }

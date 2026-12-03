@@ -13,33 +13,38 @@ import (
 )
 
 type Config struct {
-	Environment          string
-	Address              string
-	ProjectID            string
-	CredentialsFile      string
-	AuthEnabled          bool
-	CheckTokenRevoked    bool
-	AllowedOrigins       []string
-	MaxCSVBytes          int64
-	MaxCSVRows           int
-	RemoteConfigEnabled  bool
-	RemoteConfigCacheTTL time.Duration
-	RemoteConfigKeys     []string
-	DatabaseURL          string
-	TimescaleURL         string
-	RedisURL             string
-	UserCacheTTL         time.Duration
-	RustFSEndpoint       string
-	RustFSAccessKey      string
-	RustFSSecretKey      string
-	RustFSSecretKeyFile  string
-	RustFSBucket         string
+	Environment            string
+	Address                string
+	ProjectID              string
+	CredentialsFile        string
+	AuthEnabled            bool
+	CasdoorEndpoint        string
+	CasdoorClientID        string
+	CasdoorClientSecret    string
+	CasdoorCertificate     string
+	CasdoorOrganization    string
+	CasdoorApplication     string
+	AllowedOrigins         []string
+	MaxCSVBytes            int64
+	MaxCSVRows             int
+	RemoteConfigEnabled    bool
+	RemoteConfigCacheTTL   time.Duration
+	RemoteConfigKeys       []string
+	DatabaseURL            string
+	TimescaleURL           string
+	RedisURL               string
+	UserCacheTTL           time.Duration
+	RustFSEndpoint         string
+	RustFSAccessKey        string
+	RustFSSecretKey        string
+	RustFSSecretKeyFile    string
+	RustFSBucket           string
 	RustFSInvoiceBucket    string
 	RustFSOnboardingBucket string
 	RustFSRegion           string
-	MaxClientFileBytes   int64
-	MCPAllowMutations    bool
-	MCPOperatorUID       string
+	MaxClientFileBytes     int64
+	MCPAllowMutations      bool
+	MCPOperatorUID         string
 }
 
 func loadEnvironmentProfile() (string, error) {
@@ -57,10 +62,6 @@ func loadEnvironmentProfile() (string, error) {
 		return "", fmt.Errorf("check %s: %w", envFile, err)
 	}
 
-	if profile == "prod" {
-		_ = os.Unsetenv("FIRESTORE_EMULATOR_HOST")
-		_ = os.Unsetenv("FIREBASE_AUTH_EMULATOR_HOST")
-	}
 	return profile, nil
 }
 
@@ -69,49 +70,59 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	if profile == "local" {
-		if envString("FIRESTORE_EMULATOR_HOST", "") == "" || envString("FIREBASE_AUTH_EMULATOR_HOST", "") == "" {
-			return Config{}, fmt.Errorf("local profile requires FIRESTORE_EMULATOR_HOST and FIREBASE_AUTH_EMULATOR_HOST")
-		}
-	}
-
 	projectID := envString("AAPTHA_PROJECT_ID", "")
 	if projectID == "" {
 		return Config{}, fmt.Errorf("AAPTHA_PROJECT_ID is required for the %s profile", profile)
 	}
 
 	cfg := Config{
-		Environment:          profile,
-		Address:              envString("AAPTHA_ADDRESS", ":7070"),
-		ProjectID:            projectID,
-		CredentialsFile:      envString("AAPTHA_CREDENTIALS_FILE", ""),
-		AllowedOrigins:       envStringSlice("AAPTHA_ALLOWED_ORIGINS", []string{}),
-		RemoteConfigKeys:     envStringSlice("AAPTHA_REMOTE_CONFIG_KEYS", []string{"organization_name", "organization_description", "chatbot_title", "chatbot_page_description", "chatbot_welcome_description", "chatbot_initial_questions", "dashboard_description", "profile_description", "profile_cache_ttl_hours", "notifications_description", "notifications_page_description", "maps_description"}),
-		MaxCSVBytes:          10 << 20,
-		MaxCSVRows:           5000,
-		RemoteConfigCacheTTL: 15 * time.Minute,
-		DatabaseURL:          envString("AAPTHA_DATABASE_URL", ""),
-		TimescaleURL:         envString("AAPTHA_TIMESCALE_DATABASE_URL", ""),
-		RedisURL:             envString("AAPTHA_REDIS_URL", ""),
-		UserCacheTTL:         5 * time.Minute,
-		RustFSEndpoint:       envString("AAPTHA_RUSTFS_ENDPOINT", ""),
-		RustFSAccessKey:      envString("AAPTHA_RUSTFS_ACCESS_KEY", ""),
-		RustFSSecretKey:      envString("AAPTHA_RUSTFS_SECRET_KEY", ""),
-		RustFSSecretKeyFile:  envString("AAPTHA_RUSTFS_SECRET_KEY_FILE", ""),
-		RustFSBucket:         envString("AAPTHA_RUSTFS_BUCKET", "aaptha-client-files"),
+		Environment:            profile,
+		Address:                envString("AAPTHA_ADDRESS", ":7070"),
+		ProjectID:              projectID,
+		CredentialsFile:        envString("AAPTHA_CREDENTIALS_FILE", ""),
+		CasdoorEndpoint:        envString("AAPTHA_CASDOOR_ENDPOINT", ""),
+		CasdoorClientID:        envString("AAPTHA_CASDOOR_CLIENT_ID", ""),
+		CasdoorClientSecret:    envString("AAPTHA_CASDOOR_CLIENT_SECRET", ""),
+		CasdoorOrganization:    envString("AAPTHA_CASDOOR_ORGANIZATION", "built-in"),
+		CasdoorApplication:     envString("AAPTHA_CASDOOR_APPLICATION", "app-built-in"),
+		AllowedOrigins:         envStringSlice("AAPTHA_ALLOWED_ORIGINS", []string{}),
+		RemoteConfigKeys:       envStringSlice("AAPTHA_REMOTE_CONFIG_KEYS", []string{"organization_name", "organization_description", "chatbot_title", "chatbot_page_description", "chatbot_welcome_description", "chatbot_initial_questions", "dashboard_description", "profile_description", "profile_cache_ttl_hours", "notifications_description", "notifications_page_description", "maps_description"}),
+		MaxCSVBytes:            10 << 20,
+		MaxCSVRows:             5000,
+		RemoteConfigCacheTTL:   15 * time.Minute,
+		DatabaseURL:            envString("AAPTHA_DATABASE_URL", ""),
+		TimescaleURL:           envString("AAPTHA_TIMESCALE_DATABASE_URL", ""),
+		RedisURL:               envString("AAPTHA_REDIS_URL", ""),
+		UserCacheTTL:           5 * time.Minute,
+		RustFSEndpoint:         envString("AAPTHA_RUSTFS_ENDPOINT", ""),
+		RustFSAccessKey:        envString("AAPTHA_RUSTFS_ACCESS_KEY", ""),
+		RustFSSecretKey:        envString("AAPTHA_RUSTFS_SECRET_KEY", ""),
+		RustFSSecretKeyFile:    envString("AAPTHA_RUSTFS_SECRET_KEY_FILE", ""),
+		RustFSBucket:           envString("AAPTHA_RUSTFS_BUCKET", "aaptha-client-files"),
 		RustFSInvoiceBucket:    envString("AAPTHA_RUSTFS_INVOICE_BUCKET", "invoices"),
 		RustFSOnboardingBucket: envString("AAPTHA_RUSTFS_ONBOARDING_BUCKET", "aaptha-onboarding-documents"),
 		RustFSRegion:           envString("AAPTHA_RUSTFS_REGION", "us-east-1"),
-		MaxClientFileBytes:   20 << 20,
-		MCPAllowMutations:    false,
-		MCPOperatorUID:       envString("AAPTHA_MCP_OPERATOR_UID", ""),
+		MaxClientFileBytes:     20 << 20,
+		MCPAllowMutations:      false,
+		MCPOperatorUID:         envString("AAPTHA_MCP_OPERATOR_UID", ""),
 	}
 
 	if cfg.AuthEnabled, err = envBool("AAPTHA_AUTH_ENABLED", true); err != nil {
 		return Config{}, err
 	}
-	if cfg.CheckTokenRevoked, err = envBool("AAPTHA_CHECK_TOKEN_REVOKED", false); err != nil {
-		return Config{}, err
+	if cfg.AuthEnabled {
+		if cfg.CasdoorEndpoint == "" {
+			return Config{}, fmt.Errorf("AAPTHA_CASDOOR_ENDPOINT is required when AAPTHA_AUTH_ENABLED=true")
+		}
+		certificatePath := envString("AAPTHA_CASDOOR_CERTIFICATE_FILE", "")
+		if certificatePath == "" {
+			return Config{}, fmt.Errorf("AAPTHA_CASDOOR_CERTIFICATE_FILE is required when AAPTHA_AUTH_ENABLED=true")
+		}
+		certificate, err := os.ReadFile(certificatePath)
+		if err != nil {
+			return Config{}, fmt.Errorf("read AAPTHA_CASDOOR_CERTIFICATE_FILE: %w", err)
+		}
+		cfg.CasdoorCertificate = string(certificate)
 	}
 	if cfg.MaxCSVBytes, err = envInt64("AAPTHA_MAX_CSV_BYTES", cfg.MaxCSVBytes); err != nil {
 		return Config{}, err

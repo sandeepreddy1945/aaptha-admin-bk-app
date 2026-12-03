@@ -30,5 +30,4 @@ type UserProfile struct {
 	Providers             []string  `json:"providers,omitempty" firestore:"providers,omitempty"`
 	CreatedAt             time.Time `json:"createdAt,omitempty" firestore:"createdAt,omitempty"`
 	UpdatedAt             time.Time `json:"updatedAt,omitempty" firestore:"updatedAt,omitempty"`
-	LegacyProfile         bool      `json:"-" firestore:"-"`
 }

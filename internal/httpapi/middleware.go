@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	firebaseauth "firebase.google.com/go/v4/auth"
+	casdoorsdk "github.com/casdoor/casdoor-go-sdk/casdoorsdk"
 	"github.com/gin-gonic/gin"
 
 	"github.com/aaptha-admin-bk-app/internal/config"
@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	uidContextKey   = "firebaseUID"
-	tokenContextKey = "firebaseToken"
+	uidContextKey   = "authUID"
+	tokenContextKey = "authClaims"
 )
 
 func cors(cfg config.Config) gin.HandlerFunc {
@@ -42,7 +42,7 @@ func cors(cfg config.Config) gin.HandlerFunc {
 	}
 }
 
-func authenticate(cfg config.Config, firebaseStore *store.Firestore) gin.HandlerFunc {
+func authenticate(cfg config.Config, casdoor *casdoorsdk.Client) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if !cfg.AuthEnabled {
 			c.Set(uidContextKey, "local-development")
@@ -51,23 +51,36 @@ func authenticate(cfg config.Config, firebaseStore *store.Firestore) gin.Handler
 		}
 		parts := strings.Fields(c.GetHeader("Authorization"))
 		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "A Firebase Bearer ID token is required."})
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "A Casdoor Bearer token is required."})
 			return
 		}
 
-		var token *firebaseauth.Token
-		var err error
-		if cfg.CheckTokenRevoked {
-			token, err = firebaseStore.Auth.VerifyIDTokenAndCheckRevoked(c.Request.Context(), parts[1])
-		} else {
-			token, err = firebaseStore.Auth.VerifyIDToken(c.Request.Context(), parts[1])
-		}
+		claims, err := casdoor.ParseJwtToken(parts[1])
 		if err != nil {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "The Firebase ID token is invalid or expired."})
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "The Casdoor token is invalid or expired."})
 			return
 		}
-		c.Set(uidContextKey, token.UID)
-		c.Set(tokenContextKey, token.Claims)
+		uid := strings.TrimSpace(claims.Id)
+		if uid == "" {
+			uid = strings.TrimSpace(claims.Subject)
+		}
+		if uid == "" {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "The Casdoor token does not identify a user."})
+			return
+		}
+
+		roleNames := make([]string, 0, len(claims.Roles))
+		for _, role := range claims.Roles {
+			if role != nil {
+				roleNames = append(roleNames, role.Name)
+			}
+		}
+		c.Set(uidContextKey, uid)
+		c.Set(tokenContextKey, map[string]interface{}{
+			"email": claims.Email,
+			"name":  claims.DisplayName,
+			"roles": roleNames,
+		})
 		c.Next()
 	}
 }
