@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -13,13 +12,14 @@ import (
 
 	"github.com/aaptha-admin-bk-app/internal/config"
 	"github.com/aaptha-admin-bk-app/internal/logging"
+	"github.com/aaptha-admin-bk-app/internal/messaging"
 	"github.com/aaptha-admin-bk-app/internal/models"
 	"github.com/aaptha-admin-bk-app/internal/remotecfg"
 	"github.com/aaptha-admin-bk-app/internal/service"
 	"github.com/aaptha-admin-bk-app/internal/store"
 )
 
-func NewRouter(cfg config.Config, casdoor *casdoorsdk.Client, users *service.Users, clients *service.Clients, clientFiles *service.ClientFiles, billing *service.Billing, onboarding *service.Onboarding, care *service.Care, inquiries *service.ContactInquiries, workflowItems *service.WorkflowItems, identifiers *service.Identifiers, addresses *service.Addresses, locations *service.Locations, remoteConfig *remotecfg.Service) *gin.Engine {
+func NewRouter(cfg config.Config, casdoor *casdoorsdk.Client, users *service.Users, profiles *service.Profiles, clients *service.Clients, clientFiles *service.ClientFiles, billing *service.Billing, onboarding *service.Onboarding, care *service.Care, inquiries *service.ContactInquiries, workflowItems *service.WorkflowItems, identifiers *service.Identifiers, addresses *service.Addresses, locations *service.Locations, remoteConfig *remotecfg.Service, messages *messaging.Broker) *gin.Engine {
 	router := gin.New()
 	router.Use(gin.LoggerWithWriter(logging.Writer()), gin.RecoveryWithWriter(logging.Writer()), cors(cfg))
 	router.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
@@ -31,7 +31,10 @@ func NewRouter(cfg config.Config, casdoor *casdoorsdk.Client, users *service.Use
 	userWrite := requireRoles(cfg, users, "admin", "hr")
 	adminOnly := requireRoles(cfg, users, "admin")
 	api.GET("/remote-config", getRemoteConfig(remoteConfig))
-	api.GET("/auth/me", getCurrentIdentity(users))
+	api.GET("/auth/me", getCurrentIdentity(casdoor))
+	api.GET("/profile", getProfile(profiles))
+	api.POST("/messages", publishMessage(messages))
+	api.PATCH("/profile", updateProfile(profiles))
 	registerOnboardingRoutes(api, cfg, users, onboarding)
 	registerCareRoutes(api, cfg, users, clients, care)
 	registerContactInquiryRoutes(api, cfg, users, inquiries)
@@ -43,8 +46,6 @@ func NewRouter(cfg config.Config, casdoor *casdoorsdk.Client, users *service.Use
 	userRoutes.GET("/by-id/:id", userRead, getUserByID(users))
 	userRoutes.GET("/by-employee-id/:employeeId", userRead, getUserByEmployeeID(users))
 	userRoutes.GET("/:emailId", userRead, getUser(users))
-	userRoutes.GET("/:emailId/profile", profileAccess(cfg, users), getOwnProfile(users))
-	userRoutes.PATCH("/:emailId/profile", profileAccess(cfg, users), updateOwnProfile(users))
 	userRoutes.POST("", adminOnly, createUser(users))
 	userRoutes.PATCH("/:emailId/roles", adminOnly, setUserRoles(users))
 	userRoutes.POST("/deactivate-by-employee-id", adminOnly, deactivateByEmployeeID(users))
@@ -100,42 +101,25 @@ func getRemoteConfig(remoteConfig *remotecfg.Service) gin.HandlerFunc {
 	}
 }
 
-func getCurrentIdentity(users *service.Users) gin.HandlerFunc {
+func getCurrentIdentity(casdoor *casdoorsdk.Client) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		uidValue, _ := c.Get(uidContextKey)
-		uid, _ := uidValue.(string)
-		claims, _ := c.Get(tokenContextKey)
-		roles := extractRoles(claims)
-		profile, err := users.GetByUID(c.Request.Context(), uid)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			internalError(c, "Unable to load the authenticated profile.", err)
+		accessToken := c.GetString(accessTokenContextKey)
+		if strings.TrimSpace(accessToken) == "" {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Authentication required."})
 			return
 		}
-		email := ""
-		accountStatus := ""
-		employmentStatus := ""
-		if err == nil {
-			email = profile.Email
-			accountStatus = profile.AccountStatus
-			employmentStatus = profile.EmploymentStatus
-			for _, role := range append([]string{profile.Role}, profile.Roles...) {
-				addRoleValues(roles, role)
-			}
+		user, err := casdoor.WithAccessToken(accessToken).GetAccount()
+		if err != nil {
+			internalError(c, "Unable to load the Casdoor account.", err)
+			return
 		}
-		if claimMap, ok := claims.(map[string]interface{}); ok && email == "" {
-			if claimEmail, ok := claimMap["email"].(string); ok {
-				email = claimEmail
-			}
+		if user == nil {
+			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "The Casdoor account was not found."})
+			return
 		}
-		roleList := make([]string, 0, len(roles))
-		for role := range roles {
-			roleList = append(roleList, role)
-		}
-		sort.Strings(roleList)
-		c.JSON(http.StatusOK, gin.H{
-			"uid": uid, "email": email, "roles": roleList,
-			"accountStatus": accountStatus, "employmentStatus": employmentStatus,
-		})
+		user.Password = ""
+		user.PasswordSalt = ""
+		c.JSON(http.StatusOK, user)
 	}
 }
 
@@ -305,85 +289,49 @@ func updateUser(users *service.Users) gin.HandlerFunc {
 	}
 }
 
-func getOwnProfile(users *service.Users) gin.HandlerFunc {
+func getProfile(profiles *service.Profiles) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		user, err := users.Get(c.Request.Context(), c.Param("emailId"))
+		force := false
+		if raw := c.Query("force"); raw != "" {
+			parsed, err := strconv.ParseBool(raw)
+			if err != nil {
+				badRequest(c, "force must be true or false.")
+				return
+			}
+			force = parsed
+		}
+		accessToken := c.GetString(accessTokenContextKey)
+		if strings.TrimSpace(accessToken) == "" {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Authentication required."})
+			return
+		}
+		profile, err := profiles.Get(c.Request.Context(), accessToken, c.GetString(uidContextKey), force)
 		if err != nil {
 			respondError(c, err, "Unable to load the user profile.")
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"user": ownProfilePayload(user)})
+		c.JSON(http.StatusOK, gin.H{"user": profile})
 	}
 }
 
-func ownProfilePayload(user models.UserProfile) gin.H {
-	var digits strings.Builder
-	for _, value := range user.AadhaarNumber {
-		if value >= '0' && value <= '9' {
-			digits.WriteRune(value)
-		}
-	}
-	aadhaarMasked := ""
-	if value := digits.String(); value != "" {
-		if len(value) > 4 {
-			value = value[len(value)-4:]
-		}
-		aadhaarMasked = "•••• •••• " + value
-	}
-
-	return gin.H{
-		"id": user.ID, "publicId": user.PublicID,
-		"uid": user.UID, "emailId": user.EmailID,
-		"firstName": user.FirstName, "middleName": user.MiddleName, "lastName": user.LastName,
-		"alternateEmail": user.AlternateEmail, "primaryPhone": user.PrimaryPhone,
-		"secondaryPhone": user.SecondaryPhone, "address": user.Address,
-		"employeeId": user.EmployeeID, "aadhaarMasked": aadhaarMasked,
-	}
-}
-
-type ownProfileUpdateRequest struct {
-	FirstName      string  `json:"firstName"`
-	MiddleName     string  `json:"middleName"`
-	LastName       string  `json:"lastName"`
-	AlternateEmail string  `json:"alternateEmail"`
-	PrimaryPhone   string  `json:"primaryPhone"`
-	SecondaryPhone string  `json:"secondaryPhone"`
-	LegacyAddress  *string `json:"legacyAddress"`
-}
-
-func updateOwnProfile(users *service.Users) gin.HandlerFunc {
+func updateProfile(profiles *service.Profiles) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		var payload ownProfileUpdateRequest
-		if err := c.ShouldBindJSON(&payload); err != nil {
-			badRequest(c, "Invalid editable profile JSON.")
+		var changes service.ProfileChanges
+		if err := c.ShouldBindJSON(&changes); err != nil {
+			badRequest(c, "Invalid profile JSON.")
 			return
 		}
-
-		user, err := users.Get(c.Request.Context(), c.Param("emailId"))
+		accessToken := c.GetString(accessTokenContextKey)
+		if strings.TrimSpace(accessToken) == "" {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Authentication required."})
+			return
+		}
+		profile, err := profiles.Update(c.Request.Context(), accessToken, changes)
 		if err != nil {
-			respondError(c, err, "Unable to load the user profile.")
-			return
-		}
-		user.FirstName = payload.FirstName
-		user.MiddleName = payload.MiddleName
-		user.LastName = payload.LastName
-		user.AlternateEmail = payload.AlternateEmail
-		user.PrimaryPhone = payload.PrimaryPhone
-		user.SecondaryPhone = payload.SecondaryPhone
-		if payload.LegacyAddress != nil {
-			user.Address = *payload.LegacyAddress
-		}
-
-		if err := users.Update(c.Request.Context(), user); err != nil {
 			respondError(c, err, "Unable to update the user profile.")
 			return
 		}
-		user, err = users.Get(c.Request.Context(), c.Param("emailId"))
-		if err != nil {
-			internalError(c, "The profile was updated but could not be loaded.", err)
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"user": ownProfilePayload(user)})
+		c.JSON(http.StatusOK, gin.H{"user": profile})
 	}
 }
 

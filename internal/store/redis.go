@@ -155,7 +155,37 @@ func (c *RedisCache) InvalidateUser(ctx context.Context, user models.UserProfile
 	return err
 }
 
+func (c *RedisCache) GetCasdoorProfile(ctx context.Context, uid string) (models.UserProfile, bool, error) {
+	return c.get(ctx, casdoorProfileCacheKey(uid))
+}
+
+func (c *RedisCache) SetCasdoorProfile(ctx context.Context, uid string, user models.UserProfile, ttl time.Duration) error {
+	if ttl <= 0 {
+		return errors.New("user cache TTL must be positive")
+	}
+	value, err := json.Marshal(user)
+	if err != nil {
+		return fmt.Errorf("encode cached Casdoor profile: %w", err)
+	}
+	ttlMillis := ttl.Milliseconds()
+	if ttlMillis < 1 {
+		ttlMillis = 1
+	}
+	_, err = c.command(ctx, "SET", casdoorProfileCacheKey(uid), string(value), "PX", strconv.FormatInt(ttlMillis, 10))
+	return err
+}
+
+func (c *RedisCache) DeleteCasdoorProfile(ctx context.Context, uid string) error {
+	_, err := c.command(ctx, "DEL", casdoorProfileCacheKey(uid))
+	return err
+}
+
 func (c *RedisCache) Close() error { return nil }
+
+func casdoorProfileCacheKey(uid string) string {
+	encoded := base64.RawURLEncoding.EncodeToString([]byte(strings.TrimSpace(uid)))
+	return "aaptha:casdoor-profile:v1:" + encoded
+}
 
 func userCacheKeys(user models.UserProfile) []string {
 	keys := make([]string, 0, 3)

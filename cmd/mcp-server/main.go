@@ -52,7 +52,11 @@ func run() error {
 		}
 	}()
 
-	users := service.NewUsersWithCache(postgresStore, redisCache, cfg.UserCacheTTL)
+	var userCache service.UserCache
+	if redisCache != nil {
+		userCache = redisCache
+	}
+	users := service.NewUsersWithCache(postgresStore, userCache, cfg.UserCacheTTL)
 	mcp := mcpserver.NewMCPServer("aaptha-admin-users", "1.0.0")
 	if err := mcptools.RegisterUserTools(ctx, mcp, users, cfg); err != nil {
 		return fmt.Errorf("register user tools: %w", err)

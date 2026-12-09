@@ -33,6 +33,8 @@ type Config struct {
 	DatabaseURL            string
 	TimescaleURL           string
 	RedisURL               string
+	NATSURL                string
+	TaskSchedule           string
 	UserCacheTTL           time.Duration
 	RustFSEndpoint         string
 	RustFSAccessKey        string
@@ -93,6 +95,8 @@ func Load() (Config, error) {
 		DatabaseURL:            envString("AAPTHA_DATABASE_URL", ""),
 		TimescaleURL:           envString("AAPTHA_TIMESCALE_DATABASE_URL", ""),
 		RedisURL:               envString("AAPTHA_REDIS_URL", ""),
+		NATSURL:                envString("AAPTHA_NATS_URL", ""),
+		TaskSchedule:           envString("AAPTHA_TASK_SCHEDULE", "*/5 * * * *"),
 		UserCacheTTL:           5 * time.Minute,
 		RustFSEndpoint:         envString("AAPTHA_RUSTFS_ENDPOINT", ""),
 		RustFSAccessKey:        envString("AAPTHA_RUSTFS_ACCESS_KEY", ""),

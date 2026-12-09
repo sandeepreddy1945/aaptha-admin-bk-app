@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	uidContextKey   = "authUID"
-	tokenContextKey = "authClaims"
+	uidContextKey         = "authUID"
+	tokenContextKey       = "authClaims"
+	accessTokenContextKey = "authAccessToken"
 )
 
 func cors(cfg config.Config) gin.HandlerFunc {
@@ -76,10 +77,12 @@ func authenticate(cfg config.Config, casdoor *casdoorsdk.Client) gin.HandlerFunc
 			}
 		}
 		c.Set(uidContextKey, uid)
+		c.Set(accessTokenContextKey, parts[1])
 		c.Set(tokenContextKey, map[string]interface{}{
-			"email": claims.Email,
-			"name":  claims.DisplayName,
-			"roles": roleNames,
+			"accessToken": parts[1],
+			"email":       claims.Email,
+			"name":        claims.DisplayName,
+			"roles":       roleNames,
 		})
 		c.Next()
 	}

@@ -18,7 +18,7 @@ type UserProfile struct {
 	Address               string    `json:"address" firestore:"address"`
 	EmployeeID            string    `json:"employeeId" firestore:"employeeId"`
 	AadhaarNumber         string    `json:"aadhaarNumber,omitempty" firestore:"aadhaarNumber,omitempty"`
-	Role                  string    `json:"role" firestore:"role"`
+	Role                  string    `json:"role,omitempty" firestore:"role"`
 	Roles                 []string  `json:"roles,omitempty" firestore:"-"`
 	AccountStatus         string    `json:"accountStatus" firestore:"accountStatus"`
 	EmploymentStatus      string    `json:"employmentStatus,omitempty" firestore:"employmentStatus,omitempty"`

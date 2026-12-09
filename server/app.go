@@ -2,17 +2,22 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	casdoorsdk "github.com/casdoor/casdoor-go-sdk/casdoorsdk"
 	"github.com/gin-gonic/gin"
 
 	"github.com/aaptha-admin-bk-app/internal/config"
 	"github.com/aaptha-admin-bk-app/internal/httpapi"
+	"github.com/aaptha-admin-bk-app/internal/logging"
+	"github.com/aaptha-admin-bk-app/internal/messaging"
 	"github.com/aaptha-admin-bk-app/internal/remotecfg"
 	"github.com/aaptha-admin-bk-app/internal/service"
 	"github.com/aaptha-admin-bk-app/internal/store"
+	"github.com/aaptha-admin-bk-app/internal/tasks"
 )
 
 type Application struct {
@@ -31,6 +36,8 @@ type Application struct {
 	Postgres         *store.Postgres
 	Timescale        *store.Timescale
 	Redis            *store.RedisCache
+	NATS             *messaging.Broker
+	Tasks            *tasks.Runtime
 }
 
 func New(ctx context.Context, cfg config.Config) (*Application, error) {
@@ -70,7 +77,14 @@ func New(ctx context.Context, cfg config.Config) (*Application, error) {
 		_ = postgresStore.Close()
 		return nil, err
 	}
-	users := service.NewUsersWithCache(postgresStore, redisCache, cfg.UserCacheTTL)
+	// Assign interfaces only when Redis is configured; a nil *RedisCache stored in an interface is not nil.
+	var userCache service.UserCache
+	var profileCache service.CasdoorProfileCache
+	if redisCache != nil {
+		userCache = redisCache
+		profileCache = redisCache
+	}
+	users := service.NewUsersWithCache(postgresStore, userCache, cfg.UserCacheTTL)
 	clients := service.NewClients(postgresStore)
 	var clientFileStorage service.ClientFileStorage
 	if rustFS != nil {
@@ -108,8 +122,39 @@ func New(ctx context.Context, cfg config.Config) (*Application, error) {
 		return nil, err
 	}
 	remoteConfig := remotecfg.New(remoteConfigClient, cfg.RemoteConfigEnabled, cfg.RemoteConfigCacheTTL, cfg.RemoteConfigKeys)
+	profiles := service.NewProfiles(casdoorClient, profileCache, cfg.UserCacheTTL)
+	natsBroker, err := messaging.Connect(cfg.NATSURL)
+	if err != nil {
+		_ = redisCache.Close()
+		_ = timescaleStore.Close()
+		_ = postgresStore.Close()
+		return nil, err
+	}
+	if err := natsBroker.Subscribe(messaging.MessagesSubject, printNATSMessage); err != nil {
+		_ = natsBroker.Close()
+		_ = redisCache.Close()
+		_ = timescaleStore.Close()
+		_ = postgresStore.Close()
+		return nil, err
+	}
+	taskRuntime, err := tasks.NewRuntime(cfg.RedisURL, cfg.TaskSchedule)
+	if err != nil {
+		_ = natsBroker.Close()
+		_ = redisCache.Close()
+		_ = timescaleStore.Close()
+		_ = postgresStore.Close()
+		return nil, err
+	}
+	if err := taskRuntime.Start(); err != nil {
+		_ = taskRuntime.Stop()
+		_ = natsBroker.Close()
+		_ = redisCache.Close()
+		_ = timescaleStore.Close()
+		_ = postgresStore.Close()
+		return nil, err
+	}
 	return &Application{
-		Router:           httpapi.NewRouter(cfg, casdoorClient, users, clients, clientFiles, billing, onboarding, care, contactInquiries, workflowItems, identifiers, addresses, locations, remoteConfig),
+		Router:           httpapi.NewRouter(cfg, casdoorClient, users, profiles, clients, clientFiles, billing, onboarding, care, contactInquiries, workflowItems, identifiers, addresses, locations, remoteConfig, natsBroker),
 		Users:            users,
 		Clients:          clients,
 		ClientFiles:      clientFiles,
@@ -124,9 +169,23 @@ func New(ctx context.Context, cfg config.Config) (*Application, error) {
 		Postgres:         postgresStore,
 		Timescale:        timescaleStore,
 		Redis:            redisCache,
+		NATS:             natsBroker,
+		Tasks:            taskRuntime,
 	}, nil
 }
 
 func (a *Application) Close() error {
-	return errors.Join(a.Redis.Close(), a.Timescale.Close(), a.Postgres.Close())
+	return errors.Join(a.Tasks.Stop(), a.NATS.Close(), a.Redis.Close(), a.Timescale.Close(), a.Postgres.Close())
+}
+
+// printNATSMessage prints each message received on the sample NATS subject.
+func printNATSMessage(data []byte) {
+	var message messaging.Message
+	if err := json.Unmarshal(data, &message); err != nil {
+		logging.Errorf("decode NATS message: %v", err)
+		return
+	}
+	line := fmt.Sprintf("NATS message received at %s: %s", message.SentAt.Format(time.RFC3339), message.Message)
+	fmt.Println(line)
+	logging.Infof("%s", line)
 }
