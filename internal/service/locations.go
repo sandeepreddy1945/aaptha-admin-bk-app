@@ -4,20 +4,19 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/aaptha-admin-bk-app/internal/logging"
 	"github.com/aaptha-admin-bk-app/internal/models"
-	"github.com/aaptha-admin-bk-app/internal/store"
 )
 
 type LocationRepository interface {
-	ListLocations(context.Context) ([]models.Location, error)
-	GetLocation(context.Context, string) (models.Location, error)
-	SaveLocation(context.Context, models.Location, bool) error
-	DeleteLocation(context.Context, string) error
+	ListLocations(context.Context, int, int) ([]models.Location, int64, error)
+	ListLocationsByEmployeeID(context.Context, string, int, int) ([]models.Location, int64, error)
+	SaveLocation(context.Context, models.Location) error
+	SaveLocations(context.Context, []models.Location) error
 }
 
 type Locations struct {
@@ -33,44 +32,11 @@ func NewLocations(repository LocationRepository, mirrors ...LocationRepository) 
 	return &Locations{repository: repository, mirror: mirror}
 }
 
-func (s *Locations) mirrorSave(ctx context.Context, location models.Location, create bool) error {
+func (s *Locations) mirrorSave(ctx context.Context, location models.Location) error {
 	if s.mirror == nil {
 		return nil
 	}
-	if err := s.mirror.SaveLocation(ctx, location, create); err != nil {
-		if !create && errors.Is(err, store.ErrNotFound) {
-			return s.mirror.SaveLocation(ctx, location, true)
-		}
-		return err
-	}
-	return nil
-}
-
-func (s *Locations) SyncAllMirror(ctx context.Context) error {
-	if s.mirror == nil {
-		return nil
-	}
-	locations, err := s.repository.ListLocations(ctx)
-	if err != nil {
-		return fmt.Errorf("list PostgreSQL locations for TimescaleDB sync: %w", err)
-	}
-	for _, location := range locations {
-		if err := s.mirror.SaveLocation(ctx, location, true); err != nil {
-			return fmt.Errorf("mirror PostgreSQL location %q to TimescaleDB: %w", location.ID, err)
-		}
-	}
-	return nil
-}
-
-func (s *Locations) List(ctx context.Context) ([]models.Location, error) {
-	return s.repository.ListLocations(ctx)
-}
-
-func (s *Locations) Get(ctx context.Context, id string) (models.Location, error) {
-	if strings.TrimSpace(id) == "" {
-		return models.Location{}, invalid("location id is required")
-	}
-	return s.repository.GetLocation(ctx, id)
+	return s.mirror.SaveLocation(ctx, location)
 }
 
 func (s *Locations) Create(ctx context.Context, location models.Location) (models.Location, error) {
@@ -85,51 +51,13 @@ func (s *Locations) Create(ctx context.Context, location models.Location) (model
 		location.ID = hex.EncodeToString(id)
 	}
 	location.CreatedAt = time.Now().UTC()
-	if err := s.repository.SaveLocation(ctx, location, true); err != nil {
+	if err := s.repository.SaveLocation(ctx, location); err != nil {
 		return models.Location{}, err
 	}
-	if err := s.mirrorSave(ctx, location, true); err != nil {
+	if err := s.mirrorSave(ctx, location); err != nil {
 		return location, fmt.Errorf("%w: PostgreSQL location was created but TimescaleDB mirroring failed: %v", ErrPartialMutation, err)
 	}
 	return location, nil
-}
-
-func (s *Locations) Update(ctx context.Context, id string, location models.Location) (models.Location, error) {
-	if strings.TrimSpace(id) == "" {
-		return models.Location{}, invalid("location id is required")
-	}
-	current, err := s.repository.GetLocation(ctx, id)
-	if err != nil {
-		return models.Location{}, err
-	}
-	location.ID = id
-	location.CreatedAt = current.CreatedAt
-	if err := validateLocation(&location); err != nil {
-		return models.Location{}, err
-	}
-	location.UpdatedAt = time.Now().UTC()
-	if err := s.repository.SaveLocation(ctx, location, false); err != nil {
-		return models.Location{}, err
-	}
-	if err := s.mirrorSave(ctx, location, false); err != nil {
-		return location, fmt.Errorf("%w: PostgreSQL location was updated but TimescaleDB mirroring failed: %v", ErrPartialMutation, err)
-	}
-	return location, nil
-}
-
-func (s *Locations) Delete(ctx context.Context, id string) error {
-	if strings.TrimSpace(id) == "" {
-		return invalid("location id is required")
-	}
-	if err := s.repository.DeleteLocation(ctx, id); err != nil {
-		return err
-	}
-	if s.mirror != nil {
-		if err := s.mirror.DeleteLocation(ctx, id); err != nil {
-			return fmt.Errorf("%w: PostgreSQL location was deleted but TimescaleDB mirroring failed: %v", ErrPartialMutation, err)
-		}
-	}
-	return nil
 }
 
 func validateLocation(location *models.Location) error {
@@ -156,8 +84,113 @@ func validateLocation(location *models.Location) error {
 	if location.GeneratedAt.After(time.Now().Add(5 * time.Minute)) {
 		return invalid("generatedAt cannot be more than five minutes in the future")
 	}
-	if len(location.Name) > 200 || len(location.Email) > 254 || len(location.Phone) > 24 || len(location.Role) > 128 {
-		return invalid("location metadata exceeds the allowed length")
+	if len(location.Name) > 200 {
+		return invalid("location name exceeds the allowed length")
 	}
 	return nil
+}
+
+const (
+	maxLocationPageSize = 100
+)
+
+// LocationPage is one page of an employee's location history.
+type LocationPage struct {
+	Locations []models.Location
+	Page      int
+	PageSize  int
+	Total     int64
+}
+
+// List returns one page of location records across all employees, newest first.
+func (s *Locations) List(ctx context.Context, page, pageSize int) (LocationPage, error) {
+	if page < 1 {
+		return LocationPage{}, invalid("page must be at least 1")
+	}
+	if pageSize < 1 || pageSize > maxLocationPageSize {
+		return LocationPage{}, invalid(fmt.Sprintf("pageSize must be between 1 and %d", maxLocationPageSize))
+	}
+	locations, total, err := s.repository.ListLocations(ctx, pageSize, (page-1)*pageSize)
+	if err != nil {
+		return LocationPage{}, err
+	}
+	return LocationPage{Locations: locations, Page: page, PageSize: pageSize, Total: total}, nil
+}
+
+// ListByEmployeeID returns one page of location records for an employee, newest first.
+func (s *Locations) ListByEmployeeID(ctx context.Context, employeeID string, page, pageSize int) (LocationPage, error) {
+	employeeID = strings.TrimSpace(employeeID)
+	if employeeID == "" {
+		return LocationPage{}, invalid("employee id is required")
+	}
+	if page < 1 {
+		return LocationPage{}, invalid("page must be at least 1")
+	}
+	if pageSize < 1 || pageSize > maxLocationPageSize {
+		return LocationPage{}, invalid(fmt.Sprintf("pageSize must be between 1 and %d", maxLocationPageSize))
+	}
+	locations, total, err := s.repository.ListLocationsByEmployeeID(ctx, employeeID, pageSize, (page-1)*pageSize)
+	if err != nil {
+		return LocationPage{}, err
+	}
+	return LocationPage{Locations: locations, Page: page, PageSize: pageSize, Total: total}, nil
+}
+
+// maxLocationBatchSize caps how many location records one bulk create request may carry.
+const maxLocationBatchSize = 500
+
+// CreateMany skips invalid records with a warning, saves the valid ones in one batched insert, then mirrors them in one call.
+func (s *Locations) CreateMany(ctx context.Context, batch []models.Location) ([]models.Location, error) {
+	created, err := prepareBatch(batch)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.repository.SaveLocations(ctx, created); err != nil {
+		return nil, err
+	}
+	if s.mirror != nil {
+		if err := s.mirror.SaveLocations(ctx, created); err != nil {
+			return created, fmt.Errorf("%w: PostgreSQL locations were created but TimescaleDB mirroring failed: %v", ErrPartialMutation, err)
+		}
+	}
+	return created, nil
+}
+
+// prepareBatch checks the batch size, skips invalid records with a warning, and assigns ids and created times to the rest.
+func prepareBatch(batch []models.Location) ([]models.Location, error) {
+	if len(batch) == 0 {
+		return nil, invalid("at least one location is required")
+	}
+	if len(batch) > maxLocationBatchSize {
+		return nil, invalid(fmt.Sprintf("at most %d locations can be created per request", maxLocationBatchSize))
+	}
+	prepared := make([]models.Location, 0, len(batch))
+	for i := range batch {
+		location := batch[i]
+		if err := validateLocation(&location); err != nil {
+			logging.Warnf("skipping invalid location at index %d (uid=%q): %v", i, batch[i].UID, err)
+			continue
+		}
+		if location.ID == "" {
+			id, err := newLocationID()
+			if err != nil {
+				return nil, err
+			}
+			location.ID = id
+		}
+		location.CreatedAt = time.Now().UTC()
+		prepared = append(prepared, location)
+	}
+	if len(prepared) == 0 {
+		return nil, invalid("no valid locations in the batch")
+	}
+	return prepared, nil
+}
+
+func newLocationID() (string, error) {
+	id := make([]byte, 16)
+	if _, err := rand.Read(id); err != nil {
+		return "", fmt.Errorf("generate location id: %w", err)
+	}
+	return hex.EncodeToString(id), nil
 }

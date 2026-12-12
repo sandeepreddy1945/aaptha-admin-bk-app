@@ -113,6 +113,8 @@ func Close() error {
 
 func Infof(format string, args ...any) { output("INFO "+format, args...) }
 
+func Warnf(format string, args ...any) { output("WARN "+format, args...) }
+
 func Errorf(format string, args ...any) {
 	state.RLock()
 	logger := state.logger

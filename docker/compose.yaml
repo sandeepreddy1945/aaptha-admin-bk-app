@@ -2,6 +2,8 @@ services:
   traefik:
     image: traefik:v3.5
     container_name: aaptha-traefik
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
     command:
       - --api.dashboard=true
@@ -32,6 +34,8 @@ services:
   postgres:
     image: postgres:19.0-alpine
     container_name: aaptha-postgres
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${AAPTHA_POSTGRES_DB:-aaptha_admin}
@@ -54,7 +58,15 @@ services:
   casdoor:
     image: casbin/casdoor:latest
     container_name: aaptha-casdoor
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8000/ || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     depends_on:
       postgres:
         condition: service_healthy
@@ -64,6 +76,7 @@ services:
       dbName: casdoor
       tableNamePrefix: ""
       runmode: prod
+      isCloudIntranet: "true"
     volumes:
       - casdoor-files:/files
       - casdoor-logs:/logs
@@ -79,6 +92,8 @@ services:
   redis:
     image: redis:8.12.0-alpine
     container_name: aaptha-redis
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in docker/.env}"]
     environment:
@@ -98,7 +113,15 @@ services:
   rustfs:
     image: rustfs/rustfs:latest
     container_name: rustfs
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:9000/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     environment:
       RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?Set RUSTFS_ACCESS_KEY in docker/.env}
       RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?Set RUSTFS_SECRET_KEY in docker/.env}
@@ -118,25 +141,173 @@ services:
     networks:
       - proxy
 
-  firebase-emulator:
-    image: evolutecx/firebase-emulator:latest
-    container_name: firebase-emulator
+# Firebase emulator disabled for now; re-enable by removing the leading "# " from these lines.
+#   firebase-emulator:
+#     image: evolutecx/firebase-emulator:latest
+#     container_name: firebase-emulator
+#     extra_hosts:
+#       - "host.docker.internal:host-gateway"
+#     restart: unless-stopped
+#     healthcheck:
+#       test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:4000/ || exit 1"]
+#       interval: 15s
+#       timeout: 5s
+#       retries: 5
+#       start_period: 30s
+#     environment:
+#       FB_PROJECT_ID: ${AAPTHA_PROJECT_ID:-aaptha-mob-app}
+#     ports:
+#       - "127.0.0.1:${FIREBASE_AUTH_EMULATOR_PORT:-9099}:9099"
+#       - "127.0.0.1:${FIRESTORE_EMULATOR_PORT:-8080}:8080"
+#       - "127.0.0.1:${FIREBASE_STORAGE_EMULATOR_PORT:-9199}:9199"
+#       - "127.0.0.1:${FIREBASE_DATABASE_EMULATOR_PORT:-9000}:9000"
+#     volumes:
+#       - ./firebase/firebase-data:/firebase/data:rw
+#     labels:
+#       - "traefik.enable=true"
+#       - "traefik.docker.network=aaptha-local-proxy"
+#       - "traefik.http.routers.firebase-ui.rule=Host(`firebase.localhost`)"
+#       - "traefik.http.routers.firebase-ui.entrypoints=web"
+#       - "traefik.http.services.firebase-ui.loadbalancer.server.port=4000"
+#     networks:
+#       - proxy
+
+  nats:
+    image: nats:alpine
+    container_name: aaptha-nats
     restart: unless-stopped
-    environment:
-      FB_PROJECT_ID: ${AAPTHA_PROJECT_ID:-aaptha-mob-app}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8222/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    command: ["-c", "/etc/nats/nats.conf"]
     ports:
-      - "127.0.0.1:${FIREBASE_AUTH_EMULATOR_PORT:-9099}:9099"
-      - "127.0.0.1:${FIRESTORE_EMULATOR_PORT:-8080}:8080"
-      - "127.0.0.1:${FIREBASE_STORAGE_EMULATOR_PORT:-9199}:9199"
-      - "127.0.0.1:${FIREBASE_DATABASE_EMULATOR_PORT:-9000}:9000"
+      - "4222:4222"
+      - "8222:8222"
+      - "9222:9222"
     volumes:
-      - ./firebase/firebase-data:/firebase/data:rw
+      - ./nats/nats.conf:/etc/nats/nats.conf:ro
+      - nats-data:/data
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=aaptha-local-proxy"
-      - "traefik.http.routers.firebase-ui.rule=Host(`firebase.localhost`)"
-      - "traefik.http.routers.firebase-ui.entrypoints=web"
-      - "traefik.http.services.firebase-ui.loadbalancer.server.port=4000"
+      - "traefik.http.routers.nats-monitor.rule=Host(`nats.localhost`)"
+      - "traefik.http.routers.nats-monitor.entrypoints=web"
+      - "traefik.http.routers.nats-monitor.service=nats-monitor"
+      - "traefik.http.services.nats-monitor.loadbalancer.server.port=8222"
+      - "traefik.http.routers.nats-ws.rule=Host(`nats-ws.localhost`)"
+      - "traefik.http.routers.nats-ws.entrypoints=web"
+      - "traefik.http.routers.nats-ws.service=nats-ws"
+      - "traefik.http.services.nats-ws.loadbalancer.server.port=9222"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - proxy
+
+  nats-ui:
+    image: ghcr.io/gastbob40/nats-ui:latest
+    container_name: aaptha-nats-ui
+    restart: unless-stopped
+    depends_on:
+      nats:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:3000 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    ports:
+      - "127.0.0.1:3800:3000"
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=aaptha-local-proxy"
+      - "traefik.http.routers.nats-ui.rule=Host(`nats-ui.localhost`)"
+      - "traefik.http.routers.nats-ui.entrypoints=web"
+      - "traefik.http.routers.nats-ui.service=nats-ui"
+      - "traefik.http.services.nats-ui.loadbalancer.server.port=3000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - proxy
+
+
+  asynqmon:
+    image: hibiken/asynqmon:latest
+    platform: linux/amd64
+    container_name: aaptha-asynqmon
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    command: ["-redis-addr=redis:6379", "-redis-password=${REDIS_PASSWORD:?Set REDIS_PASSWORD in docker/.env}", "-port=3900"]
+    ports:
+      - "127.0.0.1:3900:3900"
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=aaptha-local-proxy"
+      - "traefik.http.routers.asynqmon.rule=Host(`asynqmon.localhost`)"
+      - "traefik.http.routers.asynqmon.entrypoints=web"
+      - "traefik.http.routers.asynqmon.service=asynqmon"
+      - "traefik.http.services.asynqmon.loadbalancer.server.port=3900"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - proxy
+
+
+  go-help-desk:
+    image: ghcr.io/publiciallc/go-help-desk:edge
+    container_name: aaptha-helpdesk
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - ./gohelpdesk/.env
+    environment:
+      BASE_URL: http://helpdesk.localhost
+      DATABASE_URL: postgres://${AAPTHA_POSTGRES_USER:-aaptha_admin}:${AAPTHA_POSTGRES_PASSWORD:?Set AAPTHA_POSTGRES_PASSWORD in docker/.env}@postgres:5432/helpdesk?sslmode=disable
+    volumes:
+      - helpdesk-attachments:/data/attachments
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=aaptha-local-proxy"
+      - "traefik.http.routers.helpdesk.rule=Host(`helpdesk.localhost`)"
+      - "traefik.http.routers.helpdesk.entrypoints=web"
+      - "traefik.http.routers.helpdesk.service=helpdesk"
+      - "traefik.http.services.helpdesk.loadbalancer.server.port=8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - proxy
+
+  bento:
+    image: ghcr.io/warpstreamlabs/bento:latest
+    container_name: aaptha-bento
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+    environment:
+      NATS_URL: nats://nats:4222
+      BENTO_POSTGRES_DSN: postgres://${AAPTHA_POSTGRES_USER:-aaptha_admin}:${AAPTHA_POSTGRES_PASSWORD:?Set AAPTHA_POSTGRES_PASSWORD in docker/.env}@postgres:5432/${AAPTHA_POSTGRES_DB:-aaptha_admin}?sslmode=disable
+    command: ["streams", "/config/*.yaml"]
+    volumes:
+      - ./bento:/config:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:4195/ping || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks:
       - proxy
 
@@ -151,3 +322,5 @@ volumes:
   rustfs-data:
   casdoor-files:
   casdoor-logs:
+  nats-data:
+  helpdesk-attachments:
