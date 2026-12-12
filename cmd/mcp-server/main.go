@@ -1,18 +1,13 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"log"
 	"os"
 
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
-	"github.com/aaptha-admin-bk-app/internal/config"
 	"github.com/aaptha-admin-bk-app/internal/logging"
-	"github.com/aaptha-admin-bk-app/internal/mcptools"
-	"github.com/aaptha-admin-bk-app/internal/service"
-	"github.com/aaptha-admin-bk-app/internal/store"
 )
 
 func main() {
@@ -27,42 +22,11 @@ func main() {
 	}
 }
 
+// run serves an MCP server over stdio with no tools registered yet.
+// Endpoints and service wiring are added here later.
 func run() error {
-	cfg, err := config.Load()
-	if err != nil {
-		return fmt.Errorf("load configuration: %w", err)
-	}
-	ctx := context.Background()
-	postgresStore, err := store.NewPostgres(ctx, cfg)
-	if err != nil {
-		return fmt.Errorf("initialize PostgreSQL: %w", err)
-	}
-	defer func() {
-		if err := postgresStore.Close(); err != nil {
-			logging.Errorf("close PostgreSQL client: %v", err)
-		}
-	}()
-	redisCache, err := store.NewRedisCache(cfg.RedisURL)
-	if err != nil {
-		return fmt.Errorf("initialize Redis user cache: %w", err)
-	}
-	defer func() {
-		if err := redisCache.Close(); err != nil {
-			logging.Errorf("close Redis client: %v", err)
-		}
-	}()
-
-	var userCache service.UserCache
-	if redisCache != nil {
-		userCache = redisCache
-	}
-	users := service.NewUsersWithCache(postgresStore, userCache, cfg.UserCacheTTL)
 	mcp := mcpserver.NewMCPServer("aaptha-admin-users", "1.0.0")
-	if err := mcptools.RegisterUserTools(ctx, mcp, users, cfg); err != nil {
-		return fmt.Errorf("register user tools: %w", err)
-	}
-
-	logging.Infof("Aaptha Admin MCP server listening over stdio (mutations enabled: %t)", cfg.MCPAllowMutations)
+	logging.Infof("Aaptha Admin MCP server (placeholder, no tools) listening over stdio")
 	if err := mcpserver.ServeStdio(mcp); err != nil {
 		return fmt.Errorf("serve MCP over stdio: %w", err)
 	}

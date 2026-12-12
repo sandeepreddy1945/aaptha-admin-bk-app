@@ -104,7 +104,7 @@ A Firestore access-metadata error after a PostgreSQL profile mutation is a parti
 
 ### Primary location records
 
-`location_records.location_id` is the primary key. The API reads from and writes to this table. `lat` maps to `latitude`, `log` to `longitude`, and `generatedAt` to `generated_at`. `record_inserted_at` and `received_at` are database timestamps; `generated_at` is the client/event time. Indexes cover UID and employee ID by time.
+`location_records.location_id` is the primary key. The API reads from and writes to this table. `lat` maps to `latitude`, `log` to `longitude`, and `generatedAt` to `generated_at`. `generated_at` is the client/event time, and `created_at` is set when the record is written. Indexes cover UID and employee ID by time.
 
 ### PostgreSQL aggregate views
 

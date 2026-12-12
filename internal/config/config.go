@@ -13,40 +13,45 @@ import (
 )
 
 type Config struct {
-	Environment            string
-	Address                string
-	ProjectID              string
-	CredentialsFile        string
-	AuthEnabled            bool
-	CasdoorEndpoint        string
-	CasdoorClientID        string
-	CasdoorClientSecret    string
-	CasdoorCertificate     string
-	CasdoorOrganization    string
-	CasdoorApplication     string
-	AllowedOrigins         []string
-	MaxCSVBytes            int64
-	MaxCSVRows             int
-	RemoteConfigEnabled    bool
-	RemoteConfigCacheTTL   time.Duration
-	RemoteConfigKeys       []string
-	DatabaseURL            string
-	TimescaleURL           string
-	RedisURL               string
-	NATSURL                string
-	TaskSchedule           string
-	UserCacheTTL           time.Duration
-	RustFSEndpoint         string
-	RustFSAccessKey        string
-	RustFSSecretKey        string
-	RustFSSecretKeyFile    string
-	RustFSBucket           string
-	RustFSInvoiceBucket    string
-	RustFSOnboardingBucket string
-	RustFSRegion           string
-	MaxClientFileBytes     int64
-	MCPAllowMutations      bool
-	MCPOperatorUID         string
+	Environment                 string
+	Address                     string
+	ProjectID                   string
+	CredentialsFile             string
+	AuthEnabled                 bool
+	CasdoorEndpoint             string
+	CasdoorClientID             string
+	CasdoorClientSecret         string
+	CasdoorCertificate          string
+	CasdoorOrganization         string
+	CasdoorApplication          string
+	AllowedOrigins              []string
+	MaxCSVBytes                 int64
+	MaxCSVRows                  int
+	RemoteConfigEnabled         bool
+	RemoteConfigCacheTTL        time.Duration
+	RemoteConfigKeys            []string
+	DatabaseURL                 string
+	TimescaleURL                string
+	RedisURL                    string
+	NATSURL                     string
+	TaskSchedule                string
+	UserCacheTTL                time.Duration
+	RustFSEndpoint              string
+	RustFSAccessKey             string
+	RustFSSecretKey             string
+	RustFSSecretKeyFile         string
+	RustFSBucket                string
+	RustFSInvoiceBucket         string
+	RustFSOnboardingBucket      string
+	RustFSRegion                string
+	GoogleServiceAccountKeyFile string
+	GoogleDriveBaseFolder       string
+	GoogleGmailSender           string
+	GoogleGmailEnabled          bool
+	OnboardingFormURL           string
+	MaxClientFileBytes          int64
+	MCPAllowMutations           bool
+	MCPOperatorUID              string
 }
 
 func loadEnvironmentProfile() (string, error) {
@@ -78,37 +83,41 @@ func Load() (Config, error) {
 	}
 
 	cfg := Config{
-		Environment:            profile,
-		Address:                envString("AAPTHA_ADDRESS", ":7070"),
-		ProjectID:              projectID,
-		CredentialsFile:        envString("AAPTHA_CREDENTIALS_FILE", ""),
-		CasdoorEndpoint:        envString("AAPTHA_CASDOOR_ENDPOINT", ""),
-		CasdoorClientID:        envString("AAPTHA_CASDOOR_CLIENT_ID", ""),
-		CasdoorClientSecret:    envString("AAPTHA_CASDOOR_CLIENT_SECRET", ""),
-		CasdoorOrganization:    envString("AAPTHA_CASDOOR_ORGANIZATION", "built-in"),
-		CasdoorApplication:     envString("AAPTHA_CASDOOR_APPLICATION", "app-built-in"),
-		AllowedOrigins:         envStringSlice("AAPTHA_ALLOWED_ORIGINS", []string{}),
-		RemoteConfigKeys:       envStringSlice("AAPTHA_REMOTE_CONFIG_KEYS", []string{"organization_name", "organization_description", "chatbot_title", "chatbot_page_description", "chatbot_welcome_description", "chatbot_initial_questions", "dashboard_description", "profile_description", "profile_cache_ttl_hours", "notifications_description", "notifications_page_description", "maps_description"}),
-		MaxCSVBytes:            10 << 20,
-		MaxCSVRows:             5000,
-		RemoteConfigCacheTTL:   15 * time.Minute,
-		DatabaseURL:            envString("AAPTHA_DATABASE_URL", ""),
-		TimescaleURL:           envString("AAPTHA_TIMESCALE_DATABASE_URL", ""),
-		RedisURL:               envString("AAPTHA_REDIS_URL", ""),
-		NATSURL:                envString("AAPTHA_NATS_URL", ""),
-		TaskSchedule:           envString("AAPTHA_TASK_SCHEDULE", "*/5 * * * *"),
-		UserCacheTTL:           5 * time.Minute,
-		RustFSEndpoint:         envString("AAPTHA_RUSTFS_ENDPOINT", ""),
-		RustFSAccessKey:        envString("AAPTHA_RUSTFS_ACCESS_KEY", ""),
-		RustFSSecretKey:        envString("AAPTHA_RUSTFS_SECRET_KEY", ""),
-		RustFSSecretKeyFile:    envString("AAPTHA_RUSTFS_SECRET_KEY_FILE", ""),
-		RustFSBucket:           envString("AAPTHA_RUSTFS_BUCKET", "aaptha-client-files"),
-		RustFSInvoiceBucket:    envString("AAPTHA_RUSTFS_INVOICE_BUCKET", "invoices"),
-		RustFSOnboardingBucket: envString("AAPTHA_RUSTFS_ONBOARDING_BUCKET", "aaptha-onboarding-documents"),
-		RustFSRegion:           envString("AAPTHA_RUSTFS_REGION", "us-east-1"),
-		MaxClientFileBytes:     20 << 20,
-		MCPAllowMutations:      false,
-		MCPOperatorUID:         envString("AAPTHA_MCP_OPERATOR_UID", ""),
+		Environment:                 profile,
+		Address:                     envString("AAPTHA_ADDRESS", ":7070"),
+		ProjectID:                   projectID,
+		CredentialsFile:             envString("AAPTHA_CREDENTIALS_FILE", ""),
+		CasdoorEndpoint:             envString("AAPTHA_CASDOOR_ENDPOINT", ""),
+		CasdoorClientID:             envString("AAPTHA_CASDOOR_CLIENT_ID", ""),
+		CasdoorClientSecret:         envString("AAPTHA_CASDOOR_CLIENT_SECRET", ""),
+		CasdoorOrganization:         envString("AAPTHA_CASDOOR_ORGANIZATION", "built-in"),
+		CasdoorApplication:          envString("AAPTHA_CASDOOR_APPLICATION", "app-built-in"),
+		AllowedOrigins:              envStringSlice("AAPTHA_ALLOWED_ORIGINS", []string{}),
+		RemoteConfigKeys:            envStringSlice("AAPTHA_REMOTE_CONFIG_KEYS", []string{"organization_name", "organization_description", "chatbot_title", "chatbot_page_description", "chatbot_welcome_description", "chatbot_initial_questions", "dashboard_description", "profile_description", "profile_cache_ttl_hours", "notifications_description", "notifications_page_description", "maps_description"}),
+		MaxCSVBytes:                 10 << 20,
+		MaxCSVRows:                  5000,
+		RemoteConfigCacheTTL:        15 * time.Minute,
+		DatabaseURL:                 envString("AAPTHA_DATABASE_URL", ""),
+		TimescaleURL:                envString("AAPTHA_TIMESCALE_DATABASE_URL", ""),
+		RedisURL:                    envString("AAPTHA_REDIS_URL", ""),
+		NATSURL:                     envString("AAPTHA_NATS_URL", ""),
+		TaskSchedule:                envString("AAPTHA_TASK_SCHEDULE", "*/5 * * * *"),
+		UserCacheTTL:                5 * time.Minute,
+		RustFSEndpoint:              envString("AAPTHA_RUSTFS_ENDPOINT", ""),
+		RustFSAccessKey:             envString("AAPTHA_RUSTFS_ACCESS_KEY", ""),
+		RustFSSecretKey:             envString("AAPTHA_RUSTFS_SECRET_KEY", ""),
+		RustFSSecretKeyFile:         envString("AAPTHA_RUSTFS_SECRET_KEY_FILE", ""),
+		RustFSBucket:                envString("AAPTHA_RUSTFS_BUCKET", "aaptha-client-files"),
+		RustFSInvoiceBucket:         envString("AAPTHA_RUSTFS_INVOICE_BUCKET", "invoices"),
+		RustFSOnboardingBucket:      envString("AAPTHA_RUSTFS_ONBOARDING_BUCKET", "aaptha-onboarding-documents"),
+		RustFSRegion:                envString("AAPTHA_RUSTFS_REGION", "us-east-1"),
+		GoogleServiceAccountKeyFile: envString("AAPTHA_GOOGLE_SERVICE_ACCOUNT_KEY_FILE", ""),
+		GoogleDriveBaseFolder:       envString("AAPTHA_GOOGLE_DRIVE_BASE_FOLDER", ""),
+		GoogleGmailSender:           envString("AAPTHA_GOOGLE_GMAIL_SENDER", ""),
+		OnboardingFormURL:           envString("AAPTHA_ONBOARDING_FORM_URL", ""),
+		MaxClientFileBytes:          20 << 20,
+		MCPAllowMutations:           false,
+		MCPOperatorUID:              envString("AAPTHA_MCP_OPERATOR_UID", ""),
 	}
 
 	if cfg.AuthEnabled, err = envBool("AAPTHA_AUTH_ENABLED", true); err != nil {
@@ -151,6 +160,9 @@ func Load() (Config, error) {
 	}
 	if cfg.MaxClientFileBytes <= 0 {
 		return Config{}, fmt.Errorf("AAPTHA_MAX_CLIENT_FILE_BYTES must be greater than zero")
+	}
+	if cfg.GoogleGmailEnabled, err = envBool("AAPTHA_GOOGLE_GMAIL_ENABLED", false); err != nil {
+		return Config{}, err
 	}
 	if cfg.MCPAllowMutations, err = envBool("AAPTHA_MCP_ALLOW_MUTATIONS", false); err != nil {
 		return Config{}, err

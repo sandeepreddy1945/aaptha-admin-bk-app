@@ -1,0 +1,62 @@
+# Bento pipeline: consumes location records from NATS JetStream and inserts them into PostgreSQL.
+# Env: NATS_URL (default nats://nats:4222), BENTO_POSTGRES_DSN (required).
+
+input:
+  label: location_jetstream
+  nats_jetstream:
+    urls: ["${NATS_URL:nats://nats:4222}"]
+    stream: emp_location_stream
+    subject: emp.location.created
+    durable: bento_location_ingest
+    deliver: all
+    # Must exceed the 5 minute batch period, otherwise unacked messages are redelivered while batching.
+    ack_wait: 10m
+    max_ack_pending: 1024
+
+output:
+  fallback:
+    # Primary: insert the batch into location_records. Duplicate location_id is skipped.
+    - sql_insert:
+        driver: postgres
+        dsn: "${BENTO_POSTGRES_DSN}"
+        table: location_records
+        columns: [location_id, uid, employee_id, name, latitude, longitude, accuracy_meters, battery_status, is_on_shift, generated_at, created_at]
+        args_mapping: |
+          root = [
+            this.id,
+            this.uid,
+            this.employeeId.or(""),
+            this.name.or(""),
+            this.lat,
+            this.log,
+            this.accuracyMeters,
+            this.batteryStatus,
+            this.isOnShift,
+            this.generatedAt,
+            this.createdAt.or(now()),
+          ]
+        suffix: ON CONFLICT (location_id) DO NOTHING
+        batching:
+          count: 500
+          period: 5m
+        max_in_flight: 64
+
+    # Fallback: runs only when the insert above fails. Fan out failure details to audit and a dead-letter subject.
+    - broker:
+        pattern: fan_out
+        outputs:
+          - sql_insert:
+              driver: postgres
+              dsn: "${BENTO_POSTGRES_DSN}"
+              table: location_ingest_failures
+              columns: [location_id, nats_subject, nats_sequence, error_message, payload, failed_at]
+              args_mapping: |
+                root = [
+                  this.id,
+                  metadata("nats_subject").or(""),
+                  metadata("nats_sequence_stream").number().or(0),
+                  metadata("fallback_error").or("unknown error"),
+                  content().string(),
+                  now(),
+                ]
+              max_in_flight: 64

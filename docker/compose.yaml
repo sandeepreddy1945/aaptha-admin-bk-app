@@ -285,6 +285,32 @@ services:
     networks:
       - proxy
 
+  bento:
+    image: ghcr.io/warpstreamlabs/bento:latest
+    container_name: aaptha-bento
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+    environment:
+      NATS_URL: nats://nats:4222
+      BENTO_POSTGRES_DSN: postgres://${AAPTHA_POSTGRES_USER:-aaptha_admin}:${AAPTHA_POSTGRES_PASSWORD:?Set AAPTHA_POSTGRES_PASSWORD in docker/.env}@postgres:5432/${AAPTHA_POSTGRES_DB:-aaptha_admin}?sslmode=disable
+    command: ["streams", "/config/*.yaml"]
+    volumes:
+      - ./bento:/config:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:4195/ping || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - proxy
+
 networks:
   proxy:
     name: aaptha-local-proxy
